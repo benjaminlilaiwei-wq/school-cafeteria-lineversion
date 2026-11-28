@@ -261,10 +261,45 @@
       font-weight: 800;
     }
 
+    .pick-switch {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    .pick-switch-btn {
+      min-height: 48px;
+      padding: 12px 10px;
+      border: 2px solid var(--border-color);
+      border-radius: 14px;
+      background: #fff;
+      color: var(--text-main);
+      font-weight: 800;
+      line-height: 1.4;
+      cursor: pointer;
+    }
+
+    .pick-switch-btn[aria-pressed="true"] {
+      border-color: var(--primary);
+      background: var(--primary-subtle);
+      color: var(--primary);
+    }
+
     .menu-cards {
       display: grid;
       grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
       gap: 12px;
+    }
+
+    @media (max-width: 640px) {
+      .pick-switch {
+        grid-template-columns: 1fr;
+      }
+
+      .menu-cards {
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+      }
     }
 
     .food-card {
@@ -452,21 +487,29 @@
           </div>
 
           <div class="form-group">
-            <label>写真から選ぶ</label>
+            <p class="help-note">メニューは、どちらか一つの方法で選んでください。</p>
+            <div class="pick-switch">
+              <button type="button" id="pick-photo" class="pick-switch-btn" aria-pressed="false" onclick="setMenuPickMode('photo')">写真から選ぶ</button>
+              <button type="button" id="pick-list" class="pick-switch-btn" aria-pressed="false" onclick="setMenuPickMode('list')">ご希望のメニューから選ぶ</button>
+            </div>
+          </div>
+
+          <div id="photo-picker" class="form-group" hidden>
+            <label>写真と名前から選ぶ</label>
             <div id="menu-cards" class="menu-cards" aria-live="polite">
               <p>メニューを読み込み中...</p>
             </div>
             <p id="selected-food" class="selected-food">まだメニューを選んでいません</p>
           </div>
 
-          <div class="form-group">
+          <div id="list-picker" class="form-group" hidden>
             <label for="food">
               ご希望のメニュー <span class="required">*</span>
             </label>
-            <select id="food" required>
+            <select id="food">
               <option value="">-- 読み込み中... --</option>
             </select>
-            <small>写真とこの欄は同じメニューになります。在庫がないメニューは選べません。</small>
+            <small>在庫がないメニューは選べません。</small>
           </div>
 
           <div class="form-actions">
@@ -560,6 +603,7 @@
     }
 
     let reservationTimesSettings = null;
+    let menuPickMode = '';
     let reserveDate = '';
     let reserveDates = [];
     let loadedMenus = [];
@@ -686,6 +730,21 @@
     function dailyFoodFor(rows, iso) {
       const row = (rows || []).find(function (item) { return item && item.date === iso; });
       return row && row.food ? row.food : '';
+    }
+
+    function setMenuPickMode(mode) {
+      menuPickMode = mode === 'photo' || mode === 'list' ? mode : '';
+      const photo = document.getElementById('photo-picker');
+      const list = document.getElementById('list-picker');
+      const photoBtn = document.getElementById('pick-photo');
+      const listBtn = document.getElementById('pick-list');
+      if (photo) photo.hidden = menuPickMode !== 'photo';
+      if (list) list.hidden = menuPickMode !== 'list';
+      if (photoBtn) photoBtn.setAttribute('aria-pressed', menuPickMode === 'photo' ? 'true' : 'false');
+      if (listBtn) listBtn.setAttribute('aria-pressed', menuPickMode === 'list' ? 'true' : 'false');
+      if (menuPickMode === 'photo' && loadedMenus.length) {
+        renderFoodCards(loadedMenus, dailyFoodFor(dailyRows, reserveDate || getTodayIso()));
+      }
     }
 
     function syncFoodSelection(name) {
@@ -856,7 +915,9 @@
             reserveDate = dateSelect.value;
             const select = document.getElementById('food');
             if (select) select.value = '';
-            renderFoodCards(loadedMenus, dailyFoodFor(dailyRows, reserveDate));
+            if (menuPickMode === 'photo') {
+              renderFoodCards(loadedMenus, dailyFoodFor(dailyRows, reserveDate));
+            }
             syncFoodSelection('');
           };
         }
@@ -909,7 +970,7 @@
                 }).join('');
               applyBookingPreset(foodSelect);
             }
-            renderFoodCards(menus, dailyFood);
+            if (menuPickMode === 'photo') renderFoodCards(menus, dailyFood);
             syncFoodSelection(foodSelect ? foodSelect.value : '');
           } else {
             if (foodSelect) foodSelect.innerHTML = '<option value="">メニューが登録されていません</option>';
@@ -917,7 +978,7 @@
           }
         } else {
           if (foodSelect) foodSelect.innerHTML = '<option value="">メニューの読み込みに失敗しました</option>';
-          if (cards) cards.innerHTML = '<p style="color: var(--accent-orange);">メニューの読み込みに失敗しました。プルダウンからも選べます。</p>';
+          if (cards) cards.innerHTML = '<p style="color: var(--accent-orange);">メニューの読み込みに失敗しました。ご希望のメニューから選び直してください。</p>';
         }
 
         if (resRes.ok) {
@@ -974,6 +1035,7 @@
 
     function resetForm() {
       document.getElementById('booking-form').reset();
+      setMenuPickMode('');
       syncFoodSelection('');
       hideResult();
     }
@@ -1121,6 +1183,11 @@
     document.addEventListener('DOMContentLoaded', function () {
       loadMenuAndStatus();
 
+      const photoBtn = document.getElementById('pick-photo');
+      const listBtn = document.getElementById('pick-list');
+      if (photoBtn) photoBtn.addEventListener('click', function () { setMenuPickMode('photo'); });
+      if (listBtn) listBtn.addEventListener('click', function () { setMenuPickMode('list'); });
+
       const foodSelect = document.getElementById('food');
       if (foodSelect) {
         foodSelect.addEventListener('change', function () {
@@ -1144,7 +1211,7 @@
           }
 
           if (!formData.food) {
-            showResult(false, '<h3>❌ エラー</h3><p>メニューを選択してください。</p>');
+            showResult(false, '<h3>❌ エラー</h3><p>写真から選ぶか、ご希望のメニューから選んでください。</p>');
             return;
           }
 

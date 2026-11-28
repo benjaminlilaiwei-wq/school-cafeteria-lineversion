@@ -306,7 +306,7 @@
 
                 <div class="admin-card">
                   <h3>現在のメニュー一覧</h3>
-                  <p style="margin:0 0 8px; color:#555;">カレーやラーメンなど定番メニューは、一度写真を登録するとその写真を使い続けます。自分で撮った写真か、使ってよい写真を選んでください。画像のアドレスを貼る欄はありません。</p>
+                  <p style="margin:0 0 8px; color:#555;">カレーやラーメンなど定番メニューは、一度写真を登録するとその写真を使い続けます。「画像を変更」を押したときだけ、写真の変更が開きます。画像のアドレスを貼る欄はありません。</p>
                   <div id="menu-list"></div>
                 </div>
               </div>
@@ -1006,20 +1006,26 @@
         const stockDisplay = m.stock === -1 ? "無制限" : `${m.stock}食`;
         div.innerHTML = `
           <p>🍱 ${escapeHtml(m.name)}　残り: ${escapeHtml(stockDisplay)}</p>
-          <div style="display: flex; gap: 5px;">
+          <div class="menu-actions" style="display: flex; gap: 5px; flex-wrap: wrap;">
             <button onclick="editMenuStock(${i})" class="btn btn-secondary">残数変更</button>
             <button onclick="deleteMenu(${i})" class="btn btn-danger">削除</button>
           </div>
         `;
         const standard = standardByName[getMenuNameWithoutPrice(m.name)];
         if (standard) {
+          const actions = div.querySelector('.menu-actions');
+          const change = document.createElement('button');
+          change.type = 'button';
+          change.className = 'btn btn-secondary';
+          change.textContent = '画像を変更';
           const box = document.createElement('div');
+          box.hidden = true;
           box.style.marginTop = '8px';
           const note = document.createElement('p');
           note.style.margin = '0 0 6px';
           note.textContent = standard.ready
-            ? '登録済みの写真を表示します。変えたいときだけ、新しい写真を選んでください。'
-            : '写真は未登録です。自分で撮った写真か、使ってよい写真を1枚選んでください。';
+            ? standard.name + 'の写真を変更できます。新しい写真を選んで保存してください。'
+            : standard.name + 'の写真は未登録です。写真を選んで保存してください。';
           box.appendChild(note);
           if (standard.ready && standard.url) {
             const preview = document.createElement('img');
@@ -1043,6 +1049,8 @@
           box.appendChild(input);
           box.appendChild(button);
           box.appendChild(status);
+          change.addEventListener('click', function () { box.hidden = !box.hidden; });
+          if (actions) actions.appendChild(change);
           div.appendChild(box);
         }
         list.appendChild(div);
