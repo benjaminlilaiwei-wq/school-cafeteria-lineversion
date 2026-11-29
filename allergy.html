@@ -4,6 +4,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
   <title>アレルギーを見る - OliMeal</title>
   <link rel="stylesheet" href="styles.css">
   <style>
@@ -174,9 +175,30 @@
 
   <script>
     const API_BASE = 'api/';
+    let resolvedApiBase = '';
+
+    async function resolveApiBase() {
+      if (resolvedApiBase) return resolvedApiBase;
+      const candidates = [];
+      try { candidates.push(new URL('api/', window.location.href).toString()); } catch (e) { }
+      try { candidates.push(new URL('../api/', window.location.href).toString()); } catch (e) { }
+      try { candidates.push(window.location.origin + '/api/'); } catch (e) { }
+      for (let i = 0; i < candidates.length; i++) {
+        try {
+          const res = await fetch(candidates[i] + 'daily-menu.php', { cache: 'no-store' });
+          if (res.ok) {
+            resolvedApiBase = candidates[i];
+            return resolvedApiBase;
+          }
+        } catch (e) { }
+      }
+      resolvedApiBase = API_BASE;
+      return resolvedApiBase;
+    }
 
     async function apiGet(path) {
-      const res = await fetch(API_BASE + path, { cache: 'no-store' });
+      const base = await resolveApiBase();
+      const res = await fetch(base + path, { cache: 'no-store' });
       if (!res.ok) throw new Error('GET failed: ' + path);
       return await res.json();
     }
@@ -209,15 +231,52 @@
       return (holidays || []).some(function (item) { return item && normalizeIso(item.date) === key; });
     }
 
-    function nextOpenDate(holidays) {
+    function isoFromOffset(days) {
       const today = new Date();
       today.setHours(0, 0, 0, 0);
+      const date = new Date(today.getFullYear(), today.getMonth(), today.getDate() + days);
+      return date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0') + '-' + String(date.getDate()).padStart(2, '0');
+    }
+
+    function nextOpenDate(holidays) {
       for (let i = 1; i <= 14; i++) {
-        const date = new Date(today.getFullYear(), today.getMonth(), today.getDate() + i);
-        const iso = date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0') + '-' + String(date.getDate()).padStart(2, '0');
+        const iso = isoFromOffset(i);
         if (!isClosedDay(iso, holidays)) return iso;
       }
       return '';
+    }
+
+    function menuRows(data) {
+      if (Array.isArray(data)) return data.filter(function (row) { return row && typeof row === 'object'; });
+      if (!data || typeof data !== 'object') return [];
+      return Object.keys(data).map(function (key) {
+        const row = data[key];
+        if (row && typeof row === 'object') {
+          if (!row.date) row.date = key;
+          return row;
+        }
+        if (typeof row === 'string') return { date: key, food: row };
+        return null;
+      }).filter(Boolean);
+    }
+
+    function rowFood(row) {
+      if (!row || typeof row !== 'object') return '';
+      return String(row.food || row.menu || row.name || '').trim();
+    }
+
+    function dateKey(value) {
+      const iso = normalizeIso(value);
+      if (iso) return iso;
+      const jp = String(value || '').match(/(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})/);
+      if (!jp) return '';
+      return jp[1] + '-' + String(jp[2]).padStart(2, '0') + '-' + String(jp[3]).padStart(2, '0');
+    }
+
+    function foodForDate(rows, iso) {
+      const key = dateKey(iso);
+      const row = (rows || []).find(function (item) { return item && dateKey(item.date) === key; });
+      return rowFood(row);
     }
 
     function guessAllergens(food) {
@@ -305,9 +364,13 @@
       try { holidays = await apiGet('holidays.php'); } catch (e) { holidays = []; }
       if (!Array.isArray(holidays)) holidays = [];
       const closedToday = isClosedDay(today, holidays);
-      const targetDate = closedToday ? (nextOpenDate(holidays) || today) : today;
+      let targetDate = closedToday ? (nextOpenDate(holidays) || today) : today;
       const heading = document.getElementById('allergy-heading');
+      const lead = document.querySelector('.page-intro .lead');
       if (heading) heading.textContent = closedToday && targetDate !== today ? '次の営業日の定食' : 'きょうの定食';
+      if (lead && closedToday && targetDate !== today) {
+        lead.textContent = 'きょうは休みです。次の営業日の定食に含まれていそうな食材を出します。心配なときは、必ず店員さんに聞いてください。';
+      }
       dateLabel.textContent = formatDateLabel(targetDate) + ' の定食' + (closedToday && targetDate !== today ? '（きょうは休みです）' : '');
 
       try {
@@ -317,10 +380,22 @@
 
         const rows = [];
 
-        let dailyMenus = [];
-        dailyMenus = await apiGet('daily-menu.php');
-        const todayMenu = Array.isArray(dailyMenus) ? dailyMenus.find(m => normalizeIso(m.date) === targetDate) : null;
-        const todayFood = todayMenu ? (todayMenu.food || '').trim() : '';
+        const dailyMenus = menuRows(await apiGet('daily-menu.php'));
+        let todayFood = foodForDate(dailyMenus, targetDate);
+        if (!todayFood && closedToday) {
+          for (let i = 1; i <= 14; i++) {
+            const iso = isoFromOffset(i);
+            if (isClosedDay(iso, holidays)) continue;
+            const food = foodForDate(dailyMenus, iso);
+            if (food) {
+              targetDate = iso;
+              todayFood = food;
+              if (heading) heading.textContent = '次の営業日の定食';
+              dateLabel.textContent = formatDateLabel(targetDate) + ' の定食（きょうは休みです）';
+              break;
+            }
+          }
+        }
 
         if (todayFood) {
           const setMealName = todayFood.indexOf('定食') >= 0 ? todayFood : todayFood + '定食';
@@ -340,10 +415,13 @@
             `);
           }
         } else {
+          const emptyText = closedToday && targetDate !== today
+            ? formatDateLabel(targetDate) + 'の定食は、まだ決まっていません'
+            : '本日の定食は設定されていません';
           rows.push(`
             <tr>
               <td colspan="2" style="text-align: center; padding: 20px; color: var(--text-muted);">
-                本日の定食は設定されていません
+                ${escapeHtml(emptyText)}
               </td>
             </tr>
           `);

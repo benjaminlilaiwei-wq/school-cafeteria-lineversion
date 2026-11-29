@@ -357,12 +357,22 @@
     }
 
     .daily-preview {
+      display: flex;
+      align-items: center;
+      gap: 14px;
       margin-bottom: 16px;
+    }
+
+    .daily-preview-photo {
+      flex: 0 0 200px;
+      width: 200px;
+      max-width: 42%;
     }
 
     .daily-preview-photo img {
       width: 100%;
       height: auto;
+      max-height: 132px;
       object-fit: contain;
       display: block;
       border-radius: 14px;
@@ -371,8 +381,40 @@
 
     .daily-preview-photo .food-fallback {
       width: 100%;
-      min-height: 140px;
+      aspect-ratio: 4 / 3;
+      min-height: 0;
+      max-height: 132px;
       border-radius: 14px;
+      font-size: 2rem;
+    }
+
+    #daily-preview-label {
+      flex: 1;
+      min-width: 0;
+      margin: 0;
+      font-weight: 800;
+      line-height: 1.6;
+    }
+
+    @media (max-width: 640px) {
+      .daily-preview {
+        gap: 10px;
+      }
+
+      .daily-preview-photo {
+        flex-basis: 112px;
+        width: 112px;
+        max-width: 34%;
+      }
+
+      .daily-preview-photo img,
+      .daily-preview-photo .food-fallback {
+        max-height: 96px;
+      }
+
+      #daily-preview-label {
+        font-size: 0.92rem;
+      }
     }
 
     .selected-food {
@@ -486,8 +528,8 @@
         </div>
 
         <div id="daily-preview" class="daily-preview">
-          <p id="daily-preview-label">定食を読み込んでいます。</p>
           <div id="daily-preview-photo" class="daily-preview-photo"></div>
+          <p id="daily-preview-label">定食を読み込んでいます。</p>
         </div>
 
         <div id="reservation-hours-display" class="reservation-hours-box"
