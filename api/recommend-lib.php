@@ -356,10 +356,10 @@ function recommend_query_pairs() {
     return [
         '鶏の照り焼き' => ['Japanese chicken teriyaki set meal', 'chicken teriyaki'],
         '照り焼き' => ['Japanese chicken teriyaki', 'teriyaki chicken'],
-        '豚マヨネーズ' => ['pork mayonnaise rice', 'grilled pork mayonnaise'],
-        '豚マヨ' => ['pork mayonnaise rice', 'grilled pork mayonnaise'],
-        'カツオのたたき' => ['seared bonito tataki', 'bonito tataki'],
-        'カツオたたき' => ['seared bonito tataki', 'bonito tataki'],
+        '豚マヨネーズ' => ['pork mayonnaise rice bowl', 'Japanese pork mayonnaise bowl', 'grilled pork mayonnaise'],
+        '豚マヨ' => ['pork mayonnaise rice bowl', 'Japanese pork mayonnaise bowl', 'grilled pork mayonnaise'],
+        'カツオのたたき' => ['seared bonito tataki', 'Japanese seared bonito sashimi', 'katsuo tataki'],
+        'カツオたたき' => ['seared bonito tataki', 'Japanese seared bonito sashimi', 'katsuo tataki'],
         'カツオ' => ['seared bonito fish', 'bonito tataki'],
         'かつお' => ['seared bonito fish', 'bonito tataki'],
         'とんかつ' => ['tonkatsu pork cutlet', 'Japanese pork cutlet'],
@@ -399,7 +399,7 @@ function recommend_query_pairs() {
         '肉そば' => ['meat soba noodles', 'soba pork'],
         '醤油ラーメン' => ['shoyu ramen', 'soy sauce ramen'],
         '豚骨ラーメン' => ['tonkotsu ramen', 'pork bone ramen'],
-        '親子丼' => ['oyakodon chicken rice', 'chicken egg rice bowl'],
+        '親子丼' => ['oyakodon', 'Japanese chicken egg rice bowl', 'chicken egg donburi'],
         'カレー' => ['Japanese curry rice', 'curry rice'],
         'カツ' => ['Japanese pork cutlet', 'tonkatsu'],
         'ラーメン' => ['Japanese ramen', 'ramen noodles'],
@@ -441,19 +441,32 @@ function recommend_english_query($food) {
 
 function recommend_search_plan($food) {
     $plan = [];
+    $seen = [];
+    $add = function ($lang, $query) use (&$plan, &$seen) {
+        $query = trim(mb_substr((string) $query, 0, 100));
+        if ($query === '') {
+            return;
+        }
+        $key = $lang . "\n" . $query;
+        if (isset($seen[$key]) || count($plan) >= 4) {
+            return;
+        }
+        $seen[$key] = true;
+        $plan[] = ['lang' => $lang, 'q' => $query];
+    };
+    foreach (recommend_matched_query($food) as $phrase) {
+        $add('en', $phrase);
+    }
     $core = recommend_core_name($food);
     if ($core !== '') {
-        $plan[] = ['lang' => 'ja', 'q' => $core];
+        $add('ja', $core);
     }
-    foreach (recommend_matched_query($food) as $phrase) {
-        $phrase = trim((string) $phrase);
-        if ($phrase === '') {
-            continue;
-        }
-        $plan[] = ['lang' => 'en', 'q' => mb_substr($phrase, 0, 100)];
-        if (count($plan) >= 3) {
-            break;
-        }
+    if (mb_strpos($food, '豚マヨ') !== false) {
+        $add('ja', '豚肉 マヨネーズ');
+    } elseif (mb_strpos($food, '親子丼') !== false) {
+        $add('ja', '鶏肉 卵 丼');
+    } elseif (mb_strpos($food, 'カツオ') !== false || mb_strpos($food, 'かつお') !== false || mb_strpos($food, '鰹') !== false) {
+        $add('ja', '鰹のたたき');
     }
     return $plan;
 }
@@ -1291,7 +1304,7 @@ function recommend_image_payload($image) {
 }
 
 function recommend_image_plan_version() {
-    return 2;
+    return 3;
 }
 
 function recommend_image_log($food, $event, $detail) {
@@ -2002,6 +2015,47 @@ function recommend_admin_stats() {
     ];
 }
 
+function recommend_tags_hit($tags, $words) {
+    foreach ($words as $word) {
+        if ($word !== '' && mb_strpos($tags, $word) !== false) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function recommend_dish_adjust($food, $tags) {
+    $tags = mb_strtolower((string) $tags);
+    if (mb_strpos($food, '豚マヨ') !== false || mb_strpos($food, '豚マヨネーズ') !== false) {
+        $pork = recommend_tags_hit($tags, ['pork', '豚', 'buta']);
+        $mayo = recommend_tags_hit($tags, ['mayo', 'mayonnaise', 'マヨ']);
+        return ($pork && $mayo) ? 8 : -30;
+    }
+    if (mb_strpos($food, '親子丼') !== false || mb_strpos($food, '親子どん') !== false) {
+        $named = recommend_tags_hit($tags, ['oyakodon', 'oyako']);
+        if (!$named && recommend_tags_hit($tags, ['omurice', 'yakitori', 'omelette', 'omelet', 'karaage'])) {
+            return -30;
+        }
+        if ($named) {
+            return 12;
+        }
+        $chicken = recommend_tags_hit($tags, ['chicken', '鶏']);
+        $egg = recommend_tags_hit($tags, ['egg', '卵', 'tamago']);
+        $rice = recommend_tags_hit($tags, ['rice', 'bowl', 'donburi', '丼']);
+        return ($chicken && $egg && $rice) ? 10 : -30;
+    }
+    if (mb_strpos($food, 'カツオ') !== false || mb_strpos($food, 'かつお') !== false || mb_strpos($food, '鰹') !== false) {
+        if (recommend_tags_hit($tags, ['cutlet', 'tonkatsu', 'schnitzel', 'breaded'])) {
+            return -30;
+        }
+        if (recommend_tags_hit($tags, ['bonito', 'skipjack', 'katsuo', 'カツオ', 'かつお'])) {
+            return 10;
+        }
+        return -30;
+    }
+    return 0;
+}
+
 function recommend_hit_score($food, $hit) {
     $tags = strtolower((string) ($hit['tags'] ?? ''));
     $score = 0;
@@ -2037,6 +2091,7 @@ function recommend_hit_score($food, $hit) {
     if (recommend_tag_conflict($food, $tags)) {
         $score -= 6;
     }
+    $score += recommend_dish_adjust($food, $tags);
     return $score;
 }
 
@@ -2179,8 +2234,8 @@ function recommend_collect_hits($food, $cached) {
                 $best = $score;
             }
         }
-        if ($item['lang'] === 'en' && $best >= 8 && count($hits) >= 3) {
-            continue;
+        if ($best >= 12 || ($item['lang'] === 'en' && $best >= 8 && count($hits) >= 3)) {
+            break;
         }
         $result = recommend_pixabay_search($item['q'], $item['lang']);
         $queries[] = [
@@ -2611,7 +2666,16 @@ function recommend_generate_image($food, $row) {
         $until = $note === '429' ? time() + 3600 : time() + 86400;
         return ['image' => recommend_blank_image('none', 'skipped', $until, $note !== '' ? $note : 'no-results'), 'search' => $search];
     }
-    $vision = recommend_vision_pick($food, $hits);
+    $bestScore = -100;
+    foreach ($hits as $hit) {
+        $score = recommend_hit_score($food, $hit);
+        if ($score > $bestScore) {
+            $bestScore = $score;
+        }
+    }
+    $vision = $bestScore >= 12
+        ? ['mode' => 'score']
+        : recommend_vision_pick($food, array_slice($hits, 0, 3));
     if ($vision['mode'] === 'high' && is_array($vision['hit'] ?? null)) {
         $chosen = recommend_image_from_hit($food, $vision['hit'], 'openai-vision', 'high');
         $chosen = recommend_transfer_image($food, $chosen);
@@ -2988,6 +3052,32 @@ function recommend_self_check() {
         'core_short' => mb_strlen(recommend_core_name($chicken)) <= 100 && recommend_core_name($chicken) === '鶏の照り焼き',
         'score_picks_match' => is_array($picked) && (int) $picked['id'] === 2,
         'score_rejects_unrelated' => $weak === null,
+        'mayo_needs_both' => (recommend_score_pick('豚マヨ', [
+                ['id' => 11, 'tags' => 'pork steak grilled', 'imageWidth' => 1200, 'imageHeight' => 800],
+                ['id' => 12, 'tags' => 'mayonnaise bottle', 'imageWidth' => 1200, 'imageHeight' => 800],
+            ]) === null) && is_array(recommend_score_pick('豚マヨ', [
+                ['id' => 13, 'tags' => 'pork mayonnaise rice bowl', 'imageWidth' => 1200, 'imageHeight' => 800],
+            ])) && (int) recommend_score_pick('豚マヨ', [
+                ['id' => 13, 'tags' => 'pork mayonnaise rice bowl', 'imageWidth' => 1200, 'imageHeight' => 800],
+                ['id' => 14, 'tags' => 'pork steak', 'imageWidth' => 1600, 'imageHeight' => 900],
+            ])['id'] === 13,
+        'oyako_rejects_lookalikes' => (recommend_score_pick('親子丼', [
+                ['id' => 21, 'tags' => 'yakitori chicken skewers', 'imageWidth' => 1200, 'imageHeight' => 800],
+                ['id' => 22, 'tags' => 'omurice omelette rice', 'imageWidth' => 1200, 'imageHeight' => 800],
+            ]) === null) && (int) recommend_score_pick('親子丼', [
+                ['id' => 23, 'tags' => 'oyakodon chicken egg rice bowl', 'imageWidth' => 1200, 'imageHeight' => 800],
+                ['id' => 24, 'tags' => 'fried chicken', 'imageWidth' => 1600, 'imageHeight' => 900],
+            ])['id'] === 23,
+        'bonito_rejects_cutlet' => (recommend_score_pick('カツオのたたき', [
+                ['id' => 31, 'tags' => 'pork cutlet tonkatsu', 'imageWidth' => 1200, 'imageHeight' => 800],
+            ]) === null) && (int) recommend_score_pick('カツオのたたき', [
+                ['id' => 32, 'tags' => 'seared bonito tataki sashimi', 'imageWidth' => 1200, 'imageHeight' => 800],
+                ['id' => 33, 'tags' => 'tuna sashimi', 'imageWidth' => 1600, 'imageHeight' => 900],
+            ])['id'] === 32,
+        'search_plan_specific' => (recommend_search_plan('豚マヨ')[0]['q'] ?? '') === 'pork mayonnaise rice bowl'
+            && (recommend_search_plan('親子丼')[0]['q'] ?? '') === 'oyakodon'
+            && (recommend_search_plan('カツオのたたき')[0]['q'] ?? '') === 'seared bonito tataki'
+            && count(recommend_search_plan('親子丼')) <= 4,
         'blurb_accepts_name' => recommend_blurb_acceptable($chicken, '鶏の照り焼き定食です。この日の学校食堂の定食です。') === true,
         'blurb_rejects_invention' => recommend_blurb_acceptable($chicken, '鶏の照り焼き定食です。卵とチーズを使った絶品です。') === false,
         'blurb_rejects_sides' => recommend_blurb_acceptable($chicken, '鶏の照り焼き定食は、甘辛いタレで焼いた鶏肉です。ご飯と味噌汁、サラダがつきます。') === false,
