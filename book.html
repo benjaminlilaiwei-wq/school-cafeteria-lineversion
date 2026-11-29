@@ -360,11 +360,18 @@
       margin-bottom: 16px;
     }
 
-    .daily-preview-photo img,
+    .daily-preview-photo img {
+      width: 100%;
+      height: auto;
+      object-fit: contain;
+      display: block;
+      border-radius: 14px;
+      background: var(--accent-beige-light, #f6f1e7);
+    }
+
     .daily-preview-photo .food-fallback {
       width: 100%;
-      max-height: 190px;
-      object-fit: cover;
+      min-height: 140px;
       border-radius: 14px;
     }
 

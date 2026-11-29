@@ -140,7 +140,7 @@
       </div>
 
       <section class="info-section">
-        <h2>きょうの定食</h2>
+        <h2 id="allergy-heading">きょうの定食</h2>
         <p style="color: var(--text-muted); margin-bottom: 12px; font-weight: 700;" id="allergy-date-label">—</p>
         <div id="allergy-table-container" class="allergy-table-container">
           <table class="allergy-table">
@@ -193,6 +193,51 @@
       if (!iso) return '—';
       const [y, m, d] = iso.split('-').map(Number);
       return y + '年' + m + '月' + d + '日';
+    }
+
+    function normalizeIso(value) {
+      const match = String(value || '').trim().replace(/\//g, '-').match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+      if (!match) return '';
+      return match[1] + '-' + String(match[2]).padStart(2, '0') + '-' + String(match[3]).padStart(2, '0');
+    }
+
+    function isClosedDay(iso, holidays) {
+      const key = normalizeIso(iso);
+      const parts = key.split('-').map(Number);
+      const day = new Date(parts[0], parts[1] - 1, parts[2]).getDay();
+      if (day === 0 || day === 6) return true;
+      return (holidays || []).some(function (item) { return item && normalizeIso(item.date) === key; });
+    }
+
+    function nextOpenDate(holidays) {
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      for (let i = 1; i <= 14; i++) {
+        const date = new Date(today.getFullYear(), today.getMonth(), today.getDate() + i);
+        const iso = date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0') + '-' + String(date.getDate()).padStart(2, '0');
+        if (!isClosedDay(iso, holidays)) return iso;
+      }
+      return '';
+    }
+
+    function guessAllergens(food) {
+      const text = String(food || '');
+      const found = [];
+      function add(name) { if (found.indexOf(name) === -1) found.push(name); }
+      if (/カツオ|かつお|たたき|マグロ|まぐろ|魚|鮭|さけ|サバ|鯖|イワシ|いわし/.test(text)) { add('魚'); add('小麦'); add('大豆'); }
+      if (/カツオ|かつお|たたき|ごま|胡麻/.test(text)) add('ごま');
+      if (/カツ|唐揚|から揚|揚げ|フライ|パン|うどん|ラーメン|そば|カレー/.test(text)) add('小麦');
+      if (/卵|オム|親子/.test(text)) add('卵');
+      if (/乳|チーズ|グラタン|クリーム/.test(text)) add('乳');
+      if (/えび|エビ/.test(text)) add('えび');
+      if (/かに|カニ/.test(text)) add('かに');
+      if (/そば/.test(text) && text.indexOf('うどん') === -1) add('そば');
+      if (/さけ|鮭|サーモン/.test(text)) add('さけ');
+      if (/さば|鯖/.test(text)) add('さば');
+      if (/豚|生姜焼/.test(text)) { add('豚肉'); add('小麦'); add('大豆'); }
+      if (/鶏|チキン/.test(text)) add('鶏肉');
+      if (/牛/.test(text)) add('牛肉');
+      return found;
     }
 
     function getAllergenIcon(allergen) {
@@ -256,7 +301,14 @@
       const tbody = document.getElementById('allergy-tbody');
       const dateLabel = document.getElementById('allergy-date-label');
       const today = getTodayIso();
-      dateLabel.textContent = formatDateLabel(today) + ' の定食';
+      let holidays = [];
+      try { holidays = await apiGet('holidays.php'); } catch (e) { holidays = []; }
+      if (!Array.isArray(holidays)) holidays = [];
+      const closedToday = isClosedDay(today, holidays);
+      const targetDate = closedToday ? (nextOpenDate(holidays) || today) : today;
+      const heading = document.getElementById('allergy-heading');
+      if (heading) heading.textContent = closedToday && targetDate !== today ? '次の営業日の定食' : 'きょうの定食';
+      dateLabel.textContent = formatDateLabel(targetDate) + ' の定食' + (closedToday && targetDate !== today ? '（きょうは休みです）' : '');
 
       try {
         let allergiesData = { allergies: [] };
@@ -267,19 +319,23 @@
 
         let dailyMenus = [];
         dailyMenus = await apiGet('daily-menu.php');
-        const todayMenu = Array.isArray(dailyMenus) ? dailyMenus.find(m => (m.date || '') === today) : null;
+        const todayMenu = Array.isArray(dailyMenus) ? dailyMenus.find(m => normalizeIso(m.date) === targetDate) : null;
         const todayFood = todayMenu ? (todayMenu.food || '').trim() : '';
 
         if (todayFood) {
           const setMealName = todayFood.indexOf('定食') >= 0 ? todayFood : todayFood + '定食';
-          const todayEntry = allergies.find(item => (item.menu || '') === setMealName);
+          const todayEntry = allergies.find(item => {
+            const menu = String(item.menu || '').trim();
+            return menu !== '' && (menu === setMealName || menu === todayFood || todayFood.indexOf(menu) !== -1 || menu.indexOf(todayFood) !== -1);
+          });
           if (todayEntry && Array.isArray(todayEntry.allergens)) {
             rows.push(renderAllergyRow(todayEntry));
           } else {
+            const guessed = guessAllergens(todayFood);
+            rows.push(renderAllergyRow({ menu: setMealName + '（予想）', allergens: guessed }));
             rows.push(`
               <tr>
-                <td style="font-weight: 800; color: var(--primary);">${escapeHtml(setMealName)}</td>
-                <td><span style="color: var(--text-muted);">アレルギー情報を取得できませんでした</span></td>
+                <td colspan="2" style="color: var(--text-muted); font-weight: 700;">これは登録された成分表ではなく、料理名から含まれていそうなものを予想しています。入っていないとは判断できません。必ず店員さんに確認してください。</td>
               </tr>
             `);
           }

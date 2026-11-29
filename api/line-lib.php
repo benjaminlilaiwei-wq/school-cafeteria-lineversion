@@ -1559,10 +1559,66 @@ function line_today_text($user) {
     return $text . "\n" . line_hours_text() . "\n予約は、下のメニューの緑「予約する」から。";
 }
 
+function line_guess_allergens($food) {
+    $food = (string) $food;
+    $found = [];
+    $add = function ($name) use (&$found) {
+        if (!in_array($name, $found, true)) {
+            $found[] = $name;
+        }
+    };
+    if (preg_match('/カツオ|かつお|たたき|マグロ|まぐろ|魚|鮭|さけ|サバ|鯖|イワシ|いわし/u', $food)) {
+        $add('魚');
+        $add('小麦');
+        $add('大豆');
+    }
+    if (preg_match('/カツオ|かつお|たたき|ごま|胡麻/u', $food)) {
+        $add('ごま');
+    }
+    if (preg_match('/カツ|唐揚|から揚|揚げ|フライ|パン|うどん|ラーメン|そば|カレー/u', $food)) {
+        $add('小麦');
+    }
+    if (preg_match('/卵|オム|親子/u', $food)) {
+        $add('卵');
+    }
+    if (preg_match('/乳|チーズ|グラタン|クリーム/u', $food)) {
+        $add('乳');
+    }
+    if (preg_match('/えび|エビ/u', $food)) {
+        $add('えび');
+    }
+    if (preg_match('/かに|カニ/u', $food)) {
+        $add('かに');
+    }
+    if (preg_match('/そば/u', $food) && mb_strpos($food, 'うどん') === false) {
+        $add('そば');
+    }
+    if (preg_match('/さけ|鮭|サーモン/u', $food)) {
+        $add('さけ');
+    }
+    if (preg_match('/さば|鯖/u', $food)) {
+        $add('さば');
+    }
+    if (preg_match('/豚|生姜焼/u', $food)) {
+        $add('豚肉');
+        $add('小麦');
+        $add('大豆');
+    }
+    if (preg_match('/鶏|チキン/u', $food)) {
+        $add('鶏肉');
+    }
+    if (preg_match('/牛/u', $food)) {
+        $add('牛肉');
+    }
+    return $found;
+}
+
 function line_allergy_text($user = null) {
     $data = line_read_json(line_data_dir() . '/allergies.json', []);
     $rows = $data['allergies'] ?? [];
-    $todayFood = line_daily_food(date('Y-m-d'));
+    $today = date('Y-m-d');
+    $date = line_is_closed_day($today) ? (line_next_open_date($today) ?: $today) : $today;
+    $todayFood = line_daily_food($date);
     $hits = [];
     foreach ($rows as $row) {
         if (!is_array($row)) {
@@ -1582,9 +1638,24 @@ function line_allergy_text($user = null) {
             }
         }
     }
-    $text = count($hits)
-        ? "きょう関係しそうなアレルギーだよ。\n" . implode("\n", $hits)
-        : "きょうの定食のアレルギーは、ここにまだ入っていないよ。";
+    $when = $date === $today ? 'きょう' : line_date_caption($date);
+    if ($date !== $today) {
+        $text = 'きょうは休みだよ。' . $when . 'の定食を見るね。';
+        if ($todayFood !== '') {
+            $text .= "\n定食: " . $todayFood;
+        }
+    } else {
+        $text = '';
+    }
+    if (count($hits)) {
+        $text .= ($text === '' ? '' : "\n") . $when . "の登録されているアレルギーだよ。\n" . implode("\n", $hits);
+    } elseif ($todayFood !== '') {
+        $guess = line_guess_allergens($todayFood);
+        $text .= ($text === '' ? '' : "\n") . $when . 'の「' . $todayFood . '」に含まれていそうなもの（予想）: ' . (count($guess) ? implode('、', $guess) : '特定できない');
+        $text .= "\nこれは登録された成分表ではなく、料理名からの予想だよ。入っていないとは言えないよ。";
+    } else {
+        $text .= ($text === '' ? '' : "\n") . $when . 'の定食のアレルギーは、ここにまだ入っていないよ。';
+    }
     if (count($mine)) {
         $text .= "\nあなたが登録したアレルギー: " . implode('、', $mine);
     }
