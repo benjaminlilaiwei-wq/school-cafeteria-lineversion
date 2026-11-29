@@ -944,7 +944,7 @@ function line_rich_menu_log($stage, $detail = '') {
 }
 
 function line_menu_version() {
-    return 'v7';
+    return 'v8';
 }
 
 function line_rich_menu_ready() {
@@ -958,11 +958,17 @@ function line_clear_default_menu() {
 }
 
 function line_remember_menu($id) {
-    line_write_json(line_data_dir() . '/rich-menu.json', [
+    $old = line_read_json(line_data_dir() . '/rich-menu.json', []);
+    $payload = [
         'version' => line_menu_version(),
         'id' => $id,
         'defaultCleared' => line_clear_default_menu(),
-    ]);
+    ];
+    if (is_array($old) && !empty($old['id']) && (string) $old['id'] !== (string) $id) {
+        $payload['previousId'] = (string) $old['id'];
+        $payload['previousVersion'] = (string) ($old['version'] ?? '');
+    }
+    line_write_json(line_data_dir() . '/rich-menu.json', $payload);
 }
 
 function line_survey_finished($user) {
@@ -1055,20 +1061,25 @@ function line_ensure_rich_menu() {
     if ($list[0]) {
         $decoded = json_decode($list[1], true);
         foreach (($decoded['richmenus'] ?? []) as $menu) {
-            if (is_array($menu) && ($menu['name'] ?? '') === 'cafeteria-v7' && !empty($menu['richMenuId'])) {
+            if (is_array($menu) && ($menu['name'] ?? '') === 'cafeteria-v8' && !empty($menu['richMenuId'])) {
                 $existing = (string) $menu['richMenuId'];
                 break;
             }
         }
     }
     if ($existing !== '') {
-        line_rich_menu_log('existing_found', 'cafeteria-v7');
+        line_rich_menu_log('existing_found', 'cafeteria-v8');
         line_remember_menu($existing);
         return;
     }
-    $image = __DIR__ . '/../images/rich-menu.png';
-    if (!is_file($image)) {
-        line_rich_menu_log('image_missing', $image);
+    $image = __DIR__ . '/../images/rich-menu-v8.jpg';
+    $studentUrl = '';
+    $base = line_site_base();
+    if (strpos($base, 'https://') === 0) {
+        $studentUrl = $base . '/index.html';
+    }
+    if (!is_file($image) || $studentUrl === '') {
+        line_rich_menu_log('image_missing', $image . ' url=' . ($studentUrl !== '' ? 'https' : 'missing'));
         return;
     }
     $padX = 18;
@@ -1103,10 +1114,14 @@ function line_ensure_rich_menu() {
             ],
         ];
     }
+    $areas[] = [
+        'bounds' => ['x' => 844, 'y' => 1040, 'width' => 812, 'height' => 280],
+        'action' => ['type' => 'uri', 'uri' => $studentUrl, 'label' => '生徒用サイト'],
+    ];
     $created = line_api('https://api.line.me/v2/bot/richmenu', [
-        'size' => ['width' => 2500, 'height' => 843],
+        'size' => ['width' => 2500, 'height' => 1686],
         'selected' => false,
-        'name' => 'cafeteria-v7',
+        'name' => 'cafeteria-v8',
         'chatBarText' => 'メニュー',
         'areas' => $areas,
     ]);
@@ -1122,7 +1137,7 @@ function line_ensure_rich_menu() {
         return;
     }
     $bin = file_get_contents($image);
-    $uploaded = line_http('https://api-data.line.me/v2/bot/richmenu/' . rawurlencode($id) . '/content', 'POST', $bin, 'image/png');
+    $uploaded = line_http('https://api-data.line.me/v2/bot/richmenu/' . rawurlencode($id) . '/content', 'POST', $bin, 'image/jpeg');
     if (!$uploaded[0]) {
         line_rich_menu_log('upload_failed', 'HTTP ' . $uploaded[2] . ' ' . $uploaded[1] . ', bytes=' . strlen((string) $bin));
         line_http('https://api.line.me/v2/bot/richmenu/' . rawurlencode($id), 'DELETE', null, '');
@@ -1507,8 +1522,8 @@ function line_week_text($user) {
         $date = $start->format('Y-m-d');
         $label = $start->format('n/j');
         $holiday = line_holiday($date);
-        if ($holiday !== null) {
-            $lines[] = $label . '　休み（' . $holiday . '）';
+        if (line_is_closed_day($date)) {
+            $lines[] = $label . '　休み' . ($holiday !== null && $holiday !== '' ? '（' . $holiday . '）' : '');
         } else {
             $food = line_daily_food($date);
             if ($food === '') {
@@ -1641,6 +1656,12 @@ function line_food_image_url($food) {
     }
     $cached = recommend_cached_image($food);
     if (!is_array($cached) || ($cached['status'] ?? '') !== 'ready' || ($cached['url'] ?? '') === '') {
+        if (function_exists('recommend_ensure_image')) {
+            $ensured = recommend_ensure_image($food);
+            $cached = is_array($ensured['image'] ?? null) ? $ensured['image'] : [];
+        }
+    }
+    if (!is_array($cached) || ($cached['status'] ?? '') !== 'ready' || ($cached['url'] ?? '') === '') {
         return '';
     }
     return $base . '/api/menu-image.php?food=' . rawurlencode($food);
@@ -1654,7 +1675,32 @@ function line_reserve_prompt($user) {
     $dates = line_bookable_dates();
     $date = $dates[0] ?? '';
     if ($date === '') {
-        return [line_text(line_today_text($user))];
+        $messages = [line_text(line_today_text($user))];
+        $next = line_next_open_date();
+        $nextFood = $next !== '' ? line_daily_food($next) : '';
+        $imageUrl = $nextFood !== '' ? line_food_image_url($nextFood) : '';
+        if ($imageUrl !== '' && $next !== '') {
+            $messages[] = line_flex_message(line_date_caption($next) . 'の定食', [
+                'type' => 'bubble',
+                'hero' => [
+                    'type' => 'image',
+                    'url' => $imageUrl,
+                    'size' => 'full',
+                    'aspectRatio' => '20:13',
+                    'aspectMode' => 'cover',
+                ],
+                'body' => [
+                    'type' => 'box',
+                    'layout' => 'vertical',
+                    'contents' => [
+                        ['type' => 'text', 'text' => line_date_caption($next) . 'の日替わり定食', 'weight' => 'bold', 'wrap' => true],
+                        ['type' => 'text', 'text' => $nextFood, 'wrap' => true],
+                        ['type' => 'text', 'text' => '予約は、その日になってからできます。', 'size' => 'sm', 'color' => '#666666', 'wrap' => true],
+                    ],
+                ],
+            ]);
+        }
+        return $messages;
     }
     $choices = [];
     foreach (line_menus() as $menu) {
@@ -2405,8 +2451,35 @@ function line_handle_text($user, $text) {
     if ($step === 'pick' || $step === 'confirm') {
         return line_resume_prompt($user);
     }
-    if (preg_match('/予約/u', $text) && !preg_match('/確認|番号/u', $text)) {
+    if (!function_exists('cafeteria_guide_action')) {
+        require_once __DIR__ . '/cafeteria-guide.php';
+    }
+    $action = cafeteria_guide_action($text);
+    if ($action === 'help') {
+        return [line_text(cafeteria_guide_help())];
+    }
+    if ($action === 'calendar') {
+        return line_calendar_message($user);
+    }
+    if ($action === 'reserve') {
         return line_reserve_prompt($user);
+    }
+    if ($action === 'check') {
+        return [line_text(line_check_text($user)), line_home_menu('予約', '予約するときは、このボタンから。')];
+    }
+    if ($action === 'tomorrow-reserve') {
+        $next = cafeteria_guide_shift(date('Y-m-d'), 1);
+        $note = cafeteria_guide_answer('明日の予約はできる？ ' . $text, ['guideText' => $text]);
+        if (!is_string($note) || $note === '') {
+            $note = cafeteria_guide_food_line(cafeteria_guide_facts(), $next);
+        }
+        return [line_text($note . "\n予約できるのは、営業しているその日だけです。")];
+    }
+    $guided = cafeteria_guide_answer($text, $user);
+    if (is_string($guided) && $guided !== '') {
+        $user['guideText'] = function_exists('mb_substr') ? mb_substr($text, 0, 200) : substr($text, 0, 200);
+        line_store_user($user);
+        return [line_text($guided)];
     }
     $answer = line_answer($text, $user);
     if ($answer === null) {
@@ -2472,8 +2545,6 @@ function line_ai_reply($text, $user) {
         return $fallback;
     }
     $today = date('Y-m-d');
-    $food = line_daily_food($today);
-    $holiday = line_holiday($today);
     $name = trim((string) ($user['name'] ?? ''));
     $allergies = [];
     foreach (($user['allergies'] ?? []) as $allergy) {
@@ -2482,13 +2553,10 @@ function line_ai_reply($text, $user) {
             $allergies[] = $allergy;
         }
     }
-    $context = "今日: " . $today . "\n";
-    if ($holiday !== null && $holiday !== '') {
-        $context .= "今日は休み。理由: " . $holiday . "\n";
-    } else {
-        $context .= "今日の定食: " . ($food !== '' ? $food : '未定') . "\n";
+    if (!function_exists('cafeteria_guide_prompt')) {
+        require_once __DIR__ . '/cafeteria-guide.php';
     }
-    $context .= line_hours_text() . "\n";
+    $context = cafeteria_guide_prompt($today) . "\n";
     $context .= line_crowd_hint() . "\n";
     if ($name !== '') {
         $context .= "相手の名前: " . $name . "\n";
@@ -2499,6 +2567,9 @@ function line_ai_reply($text, $user) {
     $system = "あなたは学校食堂OliMealの案内係です。生徒の質問に、短い日本語で答えてください。"
         . "食堂の定食、予約、休み、アレルギーのほか、学校生活の短い質問にも答えてよいです。"
         . "医務、個人情報、危険な頼みには答えず、先生に聞いてねと返してください。"
+        . "渡された管理者データだけを根拠にしてください。今日が休みでも、質問が別の日ならその日を先に答えてください。"
+        . "データ取得に失敗した項目は、登録されていないと言わないでください。"
+        . "アレルギーは、登録がなければ入っていないと断定しないでください。"
         . "混雑の人数は、渡された数字以外を作らないでください。"
         . "回答は300文字以内です。\n" . $context;
     $model = (string) ($openai['model'] ?? 'gpt-4o-mini');

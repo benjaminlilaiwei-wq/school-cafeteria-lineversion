@@ -356,6 +356,18 @@
       font-size: 0.86rem;
     }
 
+    .daily-preview {
+      margin-bottom: 16px;
+    }
+
+    .daily-preview-photo img,
+    .daily-preview-photo .food-fallback {
+      width: 100%;
+      max-height: 190px;
+      object-fit: cover;
+      border-radius: 14px;
+    }
+
     .selected-food {
       margin-top: 8px;
       font-weight: 800;
@@ -464,6 +476,11 @@
         <div id="today-closed-message"
           style="display:none; margin-bottom:20px; padding:16px 20px; background:var(--status-closed-bg); border:2px solid var(--accent-orange); border-radius:var(--radius-md); font-size:0.95rem; font-weight:bold; color:var(--status-closed-text);">
           🚫 本日は休業日のため、予約はできません。
+        </div>
+
+        <div id="daily-preview" class="daily-preview">
+          <p id="daily-preview-label">定食を読み込んでいます。</p>
+          <div id="daily-preview-photo" class="daily-preview-photo"></div>
         </div>
 
         <div id="reservation-hours-display" class="reservation-hours-box"
@@ -727,6 +744,29 @@
       return isClosedIso(today, holidays) ? [] : [today];
     }
 
+    function previewDate(holidays) {
+      const today = getTodayIso();
+      if (!isClosedIso(today, holidays)) return today;
+      for (let i = 1; i <= 14; i++) {
+        const date = new Date();
+        date.setHours(0, 0, 0, 0);
+        date.setDate(date.getDate() + i);
+        const iso = isoFromDate(date);
+        if (!isClosedIso(iso, holidays)) return iso;
+      }
+      return today;
+    }
+
+    function showDailyPreview(iso, food, closed) {
+      const label = document.getElementById('daily-preview-label');
+      const photo = document.getElementById('daily-preview-photo');
+      if (!label || !photo) return;
+      const when = iso ? captionDate(iso) : '';
+      label.textContent = when + 'の日替わり定食：' + (food || '未定') + (closed ? '（この日は予約できません）' : '');
+      paintFoodFallback(photo, food || '定食');
+      if (food) loadFoodImage(food, photo, '');
+    }
+
     function dailyFoodFor(rows, iso) {
       const row = (rows || []).find(function (item) { return item && item.date === iso; });
       return row && row.food ? row.food : '';
@@ -918,6 +958,7 @@
             if (menuPickMode === 'photo') {
               renderFoodCards(loadedMenus, dailyFoodFor(dailyRows, reserveDate));
             }
+            showDailyPreview(reserveDate, dailyFoodFor(dailyRows, reserveDate), false);
             syncFoodSelection('');
           };
         }
@@ -941,7 +982,9 @@
           const rows = await dailyRes.json().catch(function () { return []; });
           dailyRows = Array.isArray(rows) ? rows : [];
         }
-        const dailyFood = dailyFoodFor(dailyRows, reserveDate || getTodayIso());
+        const shownDate = reserveDate || previewDate(Array.isArray(holidays) ? holidays : []);
+        const dailyFood = dailyFoodFor(dailyRows, shownDate);
+        showDailyPreview(shownDate, dailyFood, isClosedIso(shownDate, Array.isArray(holidays) ? holidays : []));
 
         if (reservationHoursDisplay && !closed) {
           const text = getReservationHoursDisplayText();

@@ -309,7 +309,7 @@ function getTodayCafeteriaContextForPrompt() {
     if ($todayHoliday) {
         $reason = $todayHoliday['reason'] ?? '休業日';
         $lines[] = "- 本日は休業日です（理由: {$reason}）。";
-        $lines[] = "- 混雑予測・予約人数・来客数を聞かれたら「今日は休業日です。」のように答え、予約人数や予測来客数は案内しない。";
+        $lines[] = "- 質問が今日の混雑や来客数のときだけ「今日は休業日です。」と答え、予約人数や予測来客数は案内しない。平日や別の日の質問なら、その日の情報を先に答える。";
         $lines[] = "- パンと食堂（食道・売店含む）のどちらがいいか・おすすめを聞かれたら「食堂は休業日なので、パンをおすすめします。」のように答える。";
     } else {
         $lines[] = "- 本日は営業日です。";
@@ -429,6 +429,10 @@ function callOllamaAPI($userMessage, $history = []) {
     }
 
     $cafeteriaContext = getTodayCafeteriaContextForPrompt();
+    if (!function_exists('cafeteria_guide_prompt')) {
+        require_once __DIR__ . '/cafeteria-guide.php';
+    }
+    $cafeteriaContext .= "\n\n" . cafeteria_guide_prompt();
     
     // より自然な会話を生成するシステムプロンプト
     $systemPrompt = <<<EOD
@@ -1290,6 +1294,14 @@ function callHuggingFaceAPIWithPrompt($fullPrompt) {
 }
 
 function generateAIResponse($userMessage, $useOllama = true, $ollamaAvailable = false, $history = []) {
+    if (!function_exists('cafeteria_guide_answer')) {
+        require_once __DIR__ . '/cafeteria-guide.php';
+    }
+    $guided = cafeteria_guide_answer($userMessage, ['history' => is_array($history) ? $history : []]);
+    if (is_string($guided) && $guided !== '') {
+        $GLOBALS['used_ai_api'] = 'cafeteria-data';
+        return $guided;
+    }
     // AIを優先して呼び出す（食堂データの“決定的回答”はAI失敗時のみフォールバックする）
 
     // Ollamaを最優先で使用（useOllamaがtrueの場合）
