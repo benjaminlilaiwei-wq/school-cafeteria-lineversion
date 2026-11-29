@@ -625,6 +625,7 @@
     let reserveDates = [];
     let loadedMenus = [];
     let dailyRows = [];
+    let bookingHolidays = [];
 
     async function loadReservationTimesSettings() {
       try {
@@ -731,12 +732,19 @@
       return parts[1] + '月' + parts[2] + '日（' + names[date.getDay()] + '）';
     }
 
+    function normalizeIso(value) {
+      const match = String(value || '').trim().replace(/\//g, '-').match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+      if (!match) return '';
+      return match[1] + '-' + String(match[2]).padStart(2, '0') + '-' + String(match[3]).padStart(2, '0');
+    }
+
     function isClosedIso(iso, holidays) {
-      const parts = String(iso).split('-').map(Number);
+      const key = normalizeIso(iso);
+      const parts = key.split('-').map(Number);
       const date = new Date(parts[0], parts[1] - 1, parts[2]);
       const day = date.getDay();
       if (day === 0 || day === 6) return true;
-      return (holidays || []).some(function (item) { return item && item.date === iso; });
+      return (holidays || []).some(function (item) { return item && normalizeIso(item.date) === key; });
     }
 
     function openReserveDates(holidays) {
@@ -746,8 +754,8 @@
 
     function previewDate(holidays) {
       const today = getTodayIso();
-      if (!isClosedIso(today, holidays)) return today;
-      for (let i = 1; i <= 14; i++) {
+      const start = isClosedIso(today, holidays) ? 1 : 0;
+      for (let i = start; i <= 14; i++) {
         const date = new Date();
         date.setHours(0, 0, 0, 0);
         date.setDate(date.getDate() + i);
@@ -757,19 +765,29 @@
       return today;
     }
 
-    function showDailyPreview(iso, food, closed) {
+    function showDailyPreview(iso, food, closedToday) {
       const label = document.getElementById('daily-preview-label');
       const photo = document.getElementById('daily-preview-photo');
       if (!label || !photo) return;
       const when = iso ? captionDate(iso) : '';
-      label.textContent = when + 'の日替わり定食：' + (food || '未定') + (closed ? '（この日は予約できません）' : '');
+      let text = when + 'の日替わり定食：' + (food || 'まだ決まっていません');
+      if (closedToday && iso && iso !== getTodayIso()) {
+        text = captionDate(getTodayIso()) + 'は休みです。予約はできません。' + text;
+      }
+      label.textContent = text;
       paintFoodFallback(photo, food || '定食');
       if (food) loadFoodImage(food, photo, '');
     }
 
     function dailyFoodFor(rows, iso) {
-      const row = (rows || []).find(function (item) { return item && item.date === iso; });
+      const key = normalizeIso(iso);
+      const row = (rows || []).find(function (item) { return item && normalizeIso(item.date) === key; });
       return row && row.food ? row.food : '';
+    }
+
+    function mealDateForCards(holidays) {
+      if (reserveDate && !isClosedIso(reserveDate, holidays)) return reserveDate;
+      return previewDate(holidays);
     }
 
     function setMenuPickMode(mode) {
@@ -783,7 +801,8 @@
       if (photoBtn) photoBtn.setAttribute('aria-pressed', menuPickMode === 'photo' ? 'true' : 'false');
       if (listBtn) listBtn.setAttribute('aria-pressed', menuPickMode === 'list' ? 'true' : 'false');
       if (menuPickMode === 'photo' && loadedMenus.length) {
-        renderFoodCards(loadedMenus, dailyFoodFor(dailyRows, reserveDate || getTodayIso()));
+        const mealDate = mealDateForCards(bookingHolidays);
+        renderFoodCards(loadedMenus, dailyFoodFor(dailyRows, mealDate), mealDate);
       }
     }
 
@@ -860,7 +879,7 @@
         .catch(function () { paintFoodFallback(holder, apiName); });
     }
 
-    function renderFoodCards(menus, dailyFood) {
+    function renderFoodCards(menus, dailyFood, dailyFoodDate) {
       const host = document.getElementById('menu-cards');
       if (!host) return;
       host.innerHTML = '';
@@ -888,8 +907,8 @@
         else if (soldout) bits.push('売り切れ');
         else bits.push('残り' + menu.stock + '食');
         if (String(menu.name).indexOf('日替わり') !== -1) {
-          const when = captionDate(reserveDate || getTodayIso());
-          bits.push(when + 'の日替わり定食：' + (dailyFood || '未定'));
+          const when = captionDate(dailyFoodDate || reserveDate || getTodayIso());
+          bits.push(when + 'の日替わり定食：' + (dailyFood || 'まだ決まっていません'));
         }
         meta.textContent = bits.join(' / ');
         body.appendChild(title);
@@ -942,7 +961,8 @@
         const apiBase = await resolveApiBase();
         const holidayRes = await fetch(apiBase + 'holidays.php', { cache: 'no-store' });
         const holidays = holidayRes.ok ? await holidayRes.json().catch(function () { return []; }) : [];
-        reserveDates = openReserveDates(Array.isArray(holidays) ? holidays : []);
+        bookingHolidays = Array.isArray(holidays) ? holidays : [];
+        reserveDates = openReserveDates(bookingHolidays);
         const dateSelect = document.getElementById('reserve-date');
         if (dateSelect) {
           const previous = reserveDate && reserveDates.indexOf(reserveDate) !== -1 ? reserveDate : (reserveDates[0] || '');
@@ -955,10 +975,11 @@
             reserveDate = dateSelect.value;
             const select = document.getElementById('food');
             if (select) select.value = '';
+            const mealDate = mealDateForCards(bookingHolidays);
             if (menuPickMode === 'photo') {
-              renderFoodCards(loadedMenus, dailyFoodFor(dailyRows, reserveDate));
+              renderFoodCards(loadedMenus, dailyFoodFor(dailyRows, mealDate), mealDate);
             }
-            showDailyPreview(reserveDate, dailyFoodFor(dailyRows, reserveDate), false);
+            showDailyPreview(mealDate, dailyFoodFor(dailyRows, mealDate), isClosedIso(getTodayIso(), bookingHolidays));
             syncFoodSelection('');
           };
         }
@@ -982,9 +1003,9 @@
           const rows = await dailyRes.json().catch(function () { return []; });
           dailyRows = Array.isArray(rows) ? rows : [];
         }
-        const shownDate = reserveDate || previewDate(Array.isArray(holidays) ? holidays : []);
+        const shownDate = mealDateForCards(bookingHolidays);
         const dailyFood = dailyFoodFor(dailyRows, shownDate);
-        showDailyPreview(shownDate, dailyFood, isClosedIso(shownDate, Array.isArray(holidays) ? holidays : []));
+        showDailyPreview(shownDate, dailyFood, isClosedIso(getTodayIso(), bookingHolidays));
 
         if (reservationHoursDisplay && !closed) {
           const text = getReservationHoursDisplayText();
@@ -1013,7 +1034,7 @@
                 }).join('');
               applyBookingPreset(foodSelect);
             }
-            if (menuPickMode === 'photo') renderFoodCards(menus, dailyFood);
+            if (menuPickMode === 'photo') renderFoodCards(menus, dailyFood, shownDate);
             syncFoodSelection(foodSelect ? foodSelect.value : '');
           } else {
             if (foodSelect) foodSelect.innerHTML = '<option value="">メニューが登録されていません</option>';

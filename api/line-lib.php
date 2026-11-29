@@ -944,7 +944,7 @@ function line_rich_menu_log($stage, $detail = '') {
 }
 
 function line_menu_version() {
-    return 'v8';
+    return 'v9';
 }
 
 function line_rich_menu_ready() {
@@ -1061,25 +1061,20 @@ function line_ensure_rich_menu() {
     if ($list[0]) {
         $decoded = json_decode($list[1], true);
         foreach (($decoded['richmenus'] ?? []) as $menu) {
-            if (is_array($menu) && ($menu['name'] ?? '') === 'cafeteria-v8' && !empty($menu['richMenuId'])) {
+            if (is_array($menu) && ($menu['name'] ?? '') === 'cafeteria-v9' && !empty($menu['richMenuId'])) {
                 $existing = (string) $menu['richMenuId'];
                 break;
             }
         }
     }
     if ($existing !== '') {
-        line_rich_menu_log('existing_found', 'cafeteria-v8');
+        line_rich_menu_log('existing_found', 'cafeteria-v9');
         line_remember_menu($existing);
         return;
     }
-    $image = __DIR__ . '/../images/rich-menu-v8.jpg';
-    $studentUrl = '';
-    $base = line_site_base();
-    if (strpos($base, 'https://') === 0) {
-        $studentUrl = $base . '/index.html';
-    }
-    if (!is_file($image) || $studentUrl === '') {
-        line_rich_menu_log('image_missing', $image . ' url=' . ($studentUrl !== '' ? 'https' : 'missing'));
+    $image = __DIR__ . '/../images/rich-menu.png';
+    if (!is_file($image)) {
+        line_rich_menu_log('image_missing', $image);
         return;
     }
     $padX = 18;
@@ -1114,14 +1109,10 @@ function line_ensure_rich_menu() {
             ],
         ];
     }
-    $areas[] = [
-        'bounds' => ['x' => 844, 'y' => 1040, 'width' => 812, 'height' => 280],
-        'action' => ['type' => 'uri', 'uri' => $studentUrl, 'label' => '生徒用サイト'],
-    ];
     $created = line_api('https://api.line.me/v2/bot/richmenu', [
-        'size' => ['width' => 2500, 'height' => 1686],
+        'size' => ['width' => 2500, 'height' => 843],
         'selected' => false,
-        'name' => 'cafeteria-v8',
+        'name' => 'cafeteria-v9',
         'chatBarText' => 'メニュー',
         'areas' => $areas,
     ]);
@@ -1137,7 +1128,7 @@ function line_ensure_rich_menu() {
         return;
     }
     $bin = file_get_contents($image);
-    $uploaded = line_http('https://api-data.line.me/v2/bot/richmenu/' . rawurlencode($id) . '/content', 'POST', $bin, 'image/jpeg');
+    $uploaded = line_http('https://api-data.line.me/v2/bot/richmenu/' . rawurlencode($id) . '/content', 'POST', $bin, 'image/png');
     if (!$uploaded[0]) {
         line_rich_menu_log('upload_failed', 'HTTP ' . $uploaded[2] . ' ' . $uploaded[1] . ', bytes=' . strlen((string) $bin));
         line_http('https://api.line.me/v2/bot/richmenu/' . rawurlencode($id), 'DELETE', null, '');
