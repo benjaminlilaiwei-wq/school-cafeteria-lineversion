@@ -434,6 +434,9 @@ function aggregateMenuSalesFromDailyMenuRows(array $rows, $targetDate, $targetDa
         if (!is_string($d) || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $d)) {
             continue;
         }
+        if (!crowd_is_trainable($row)) {
+            continue;
+        }
         $dayTs = strtotime($d);
         if ($dayTs === false || $dayTs < $cutoffTs) {
             continue;
@@ -488,7 +491,7 @@ function aggregateMenuSalesFromSalesDataFile($targetDate, $targetDayOfWeek) {
         if ($dayTs === false || $dayTs < $cutoffTs) {
             continue;
         }
-        if (!is_array($dayData)) {
+        if (!is_array($dayData) || empty($dayData['useForPrediction'])) {
             continue;
         }
         $ms = normalizeMenuSalesMap($dayData['menuSales'] ?? []);

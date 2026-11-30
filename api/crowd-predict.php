@@ -154,6 +154,9 @@ function crowd_load_records() {
                 'day' => $day,
                 'attendance' => (int) ($row['attendance'] ?? 0),
                 'menuSales' => crowd_menu_map($row['menuSales'] ?? []),
+                'useForPrediction' => array_key_exists('useForPrediction', $row) ? (bool) $row['useForPrediction'] : false,
+                'savedAt' => (string) ($row['savedAt'] ?? ''),
+                'eligibleAt' => (string) ($row['eligibleAt'] ?? ''),
             ];
         }
     }
@@ -397,9 +400,94 @@ function crowd_load_predictions() {
 function crowd_actual_map($records) {
     $map = [];
     foreach ($records as $row) {
-        $map[$row['date']] = (int) $row['attendance'];
+        $map[$row['date']] = [
+            'count' => (int) $row['attendance'],
+            'use' => crowd_is_trainable($row),
+        ];
     }
     return $map;
+}
+
+function crowd_settings_file() {
+    return crowd_data_dir() . '/crowd-settings.json';
+}
+
+function crowd_settings() {
+    $file = crowd_settings_file();
+    $saved = [];
+    if (cafeteria_configured()) {
+        $loaded = cafeteria_read($file, []);
+        $saved = is_array($loaded) ? $loaded : [];
+    } elseif (is_file($file)) {
+        $json = json_decode((string) file_get_contents($file), true);
+        $saved = is_array($json) ? $json : [];
+    }
+    return [
+        'useActuals' => !empty($saved['useActuals']),
+        'updatedAt' => (string) ($saved['updatedAt'] ?? ''),
+    ];
+}
+
+function crowd_save_settings($useActuals) {
+    $data = [
+        'useActuals' => (bool) $useActuals,
+        'updatedAt' => crowd_now_iso(),
+    ];
+    $file = crowd_settings_file();
+    if (cafeteria_configured()) {
+        return cafeteria_write($file, $data);
+    }
+    $json = json_encode($data, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT);
+    return is_string($json) && @file_put_contents($file, $json, LOCK_EX) !== false;
+}
+
+function crowd_is_trainable($row) {
+    return is_array($row) && !empty($row['useForPrediction']);
+}
+
+function crowd_stamp_record(&$row, $isNew) {
+    if (!is_array($row)) {
+        return;
+    }
+    if (array_key_exists('useForPrediction', $row)) {
+        $row['useForPrediction'] = (bool) $row['useForPrediction'];
+        return;
+    }
+    if (!$isNew) {
+        $row['useForPrediction'] = false;
+        $row['eligibility'] = 'legacy-excluded';
+        if (empty($row['savedAt'])) {
+            $row['savedAt'] = crowd_now_iso();
+        }
+        return;
+    }
+    $on = !empty(crowd_settings()['useActuals']);
+    $row['useForPrediction'] = $on;
+    $row['savedAt'] = crowd_now_iso();
+    $row['eligibility'] = $on ? 'eligible' : 'saved-only';
+    if ($on) {
+        $row['eligibleAt'] = crowd_now_iso();
+    }
+}
+
+function crowd_history_date_trainable($date) {
+    static $map = null;
+    if ($map === null) {
+        $map = [];
+        foreach (crowd_load_records() as $row) {
+            $map[$row['date']] = crowd_is_trainable($row);
+        }
+    }
+    if (array_key_exists($date, $map)) {
+        return !empty($map[$date]);
+    }
+    return crowd_sales_day_trainable($date);
+}
+
+function crowd_sales_day_trainable($date) {
+    $sales = crowd_read_json(crowd_data_dir() . '/sales-data.json', []);
+    $day = $sales[$date] ?? null;
+    return is_array($day) && !empty($day['useForPrediction']);
 }
 
 function crowd_sales_people($date) {
@@ -426,9 +514,14 @@ function crowd_sync_actuals($byDate, $records) {
             continue;
         }
         if (array_key_exists($date, $actuals)) {
-            $actual = (int) $actuals[$date];
-        } else {
+            if (empty($actuals[$date]['use'])) {
+                continue;
+            }
+            $actual = (int) $actuals[$date]['count'];
+        } elseif (crowd_sales_day_trainable($date)) {
             $actual = crowd_sales_people($date);
+        } else {
+            continue;
         }
         if ($actual === null) {
             continue;
@@ -928,6 +1021,9 @@ function crowd_recent_bias_people($targetDate) {
         if (!isset($row['predicted'], $row['actual']) || $row['predicted'] === null || $row['actual'] === null || $row['actual'] === '') {
             continue;
         }
+        if (!crowd_history_date_trainable((string) $date)) {
+            continue;
+        }
         $errors[] = [
             'date' => (string) $date,
             'gap' => (int) $row['actual'] - (int) $row['predicted'],
@@ -1075,7 +1171,7 @@ function crowd_day_context($targetDate, $prediction) {
 function crowd_build_prediction($targetDate) {
     $targetDate = crowd_normalize_date($targetDate);
     $holidayMap = crowd_holiday_map();
-    $records = crowd_load_records();
+    $records = array_values(array_filter(crowd_load_records(), 'crowd_is_trainable'));
     $dow = crowd_dow($targetDate);
     $closedReason = crowd_closed_reason($targetDate, $holidayMap);
     $business = [];
@@ -1258,7 +1354,8 @@ function crowd_build_prediction($targetDate) {
         }
         $lines[] = 'この判断にChatGPTは使っていません。';
     } elseif ($prediction === null) {
-        $lines[] = '営業日の来客記録が足りないので、人数は出せません。';
+        $lines[] = '予測データを蓄積中です。';
+        $lines[] = '予約と来店の人数は保存しています。予測への反映がOFFのあいだの記録と、それより前の記録は計算に入れていません。';
     } else {
         $lines[] = '予測来客数: ' . $prediction . '人';
         if (($context['sentence'] ?? '') !== '') {
@@ -1336,7 +1433,9 @@ function crowd_build_prediction($targetDate) {
             'reserved' => (int) ($context['reserved'] ?? 0),
             'weatherStatus' => (string) ($context['weatherStatus'] ?? 'skipped'),
         ],
-        'weatherNote' => (string) ($context['public'] ?? ''),
+        'weatherNote' => ($prediction === null && $closedReason === null)
+            ? '予測データを蓄積中です。'
+            : (string) ($context['public'] ?? ''),
     ];
     $byDate = crowd_remember_prediction($payload, $records);
     $payload['history'] = crowd_history_rows($byDate);
@@ -1362,7 +1461,7 @@ function crowd_build_prediction($targetDate) {
 
 function crowd_congestion($attendanceNumber) {
     if ($attendanceNumber === null) {
-        return ['level' => 'unknown', 'text' => 'データ不足', 'color' => '#6c757d'];
+        return ['level' => 'unknown', 'text' => '予測データを蓄積中です', 'color' => '#6c757d'];
     }
     if ($attendanceNumber >= 55) {
         return ['level' => 'very_crowded', 'text' => '非常に混雑しそう', 'color' => '#dc3545'];

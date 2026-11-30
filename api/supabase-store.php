@@ -20,6 +20,9 @@ function cafeteria_ids() {
         'reservations-archive.json' => 13,
         'recommend-assets.json' => 14,
         'recommend-feedback.json' => 15,
+        'crowd-settings.json' => 16,
+        'line-settings.json' => 17,
+        'line-push.json' => 18,
     ];
 }
 

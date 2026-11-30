@@ -12,6 +12,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 }
 
 require_once __DIR__ . '/supabase-store.php';
+require_once __DIR__ . '/line-lib.php';
 $file = __DIR__ . '/../data/reservation-times.json';
 $defaultSettings = [
     'enabled' => false,
@@ -55,6 +56,8 @@ switch ($_SERVER['REQUEST_METHOD']) {
             // 変換したデータを保存
             writeJsonSafe($file, $data);
         }
+        $settings = line_settings();
+        $data['reserveOpensAt'] = !empty($settings['earlyEnabled']) ? line_send_time() : '';
         echo json_encode($data, JSON_UNESCAPED_UNICODE);
         break;
         

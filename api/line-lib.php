@@ -80,6 +80,49 @@ function line_cut($text, $len) {
     return substr($text, 0, $len);
 }
 
+function line_doc($file, $fallback) {
+    if (cafeteria_id_from_path($file) !== null && cafeteria_configured()) {
+        $loaded = cafeteria_load($file);
+        if ($loaded['state'] === 'ok' && is_array($loaded['data'])) {
+            return $loaded['data'];
+        }
+        if ($loaded['state'] === 'empty' && is_file($file)) {
+            $local = json_decode((string) file_get_contents($file), true);
+            if (is_array($local) && $local !== []) {
+                cafeteria_write($file, $local);
+                return $local;
+            }
+        }
+        if ($loaded['state'] === 'empty') {
+            return $fallback;
+        }
+    }
+    if (!is_file($file)) {
+        return $fallback;
+    }
+    $json = json_decode((string) file_get_contents($file), true);
+    return is_array($json) ? $json : $fallback;
+}
+
+function line_doc_write($file, $data) {
+    if (cafeteria_id_from_path($file) !== null && cafeteria_configured()) {
+        return cafeteria_write($file, $data);
+    }
+    $flags = JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT;
+    if (defined('JSON_INVALID_UTF8_SUBSTITUTE')) {
+        $flags |= JSON_INVALID_UTF8_SUBSTITUTE;
+    }
+    $json = json_encode($data, $flags);
+    if (!is_string($json) || $json === '') {
+        return false;
+    }
+    $dir = dirname($file);
+    if (!is_dir($dir)) {
+        @mkdir($dir, 0777, true);
+    }
+    return @file_put_contents($file, $json, LOCK_EX) !== false;
+}
+
 function line_settings() {
     $file = line_data_dir() . '/line-settings.json';
     $defaults = [
@@ -89,10 +132,17 @@ function line_settings() {
         'earlyCount' => 7,
         'earlyMinutes' => 30,
         'sendHour' => 7,
+        'sendTime' => '07:00',
         'monthlyLimit' => 200,
+        'foodNotes' => [],
     ];
-    $saved = line_read_json($file, []);
-    return array_merge($defaults, is_array($saved) ? $saved : []);
+    $saved = line_doc($file, []);
+    $merged = array_merge($defaults, is_array($saved) ? $saved : []);
+    if (!is_array($merged['foodNotes'])) {
+        $merged['foodNotes'] = [];
+    }
+    $merged['sendTime'] = line_normalize_time($merged['sendTime'] ?? '', (int) $merged['sendHour']);
+    return $merged;
 }
 
 function line_save_settings($settings) {
@@ -113,9 +163,117 @@ function line_save_settings($settings) {
     }
     $next['earlyMinutes'] = $minutes;
     $hour = isset($settings['sendHour']) ? (int) $settings['sendHour'] : (int) $current['sendHour'];
-    $next['sendHour'] = max(6, min(10, $hour));
+    $next['sendHour'] = max(0, min(23, $hour));
+    $next['sendTime'] = line_normalize_time($settings['sendTime'] ?? ($current['sendTime'] ?? ''), (int) $next['sendHour']);
+    $next['sendHour'] = (int) substr($next['sendTime'], 0, 2);
     $next['monthlyLimit'] = 200;
-    return line_write_json(line_data_dir() . '/line-settings.json', $next);
+    $notes = is_array($current['foodNotes'] ?? null) ? $current['foodNotes'] : [];
+    if (isset($settings['foodNotes']) && is_array($settings['foodNotes'])) {
+        foreach ($settings['foodNotes'] as $name => $text) {
+            $name = trim((string) $name);
+            $text = trim((string) $text);
+            if ($name === '' || mb_strlen($name) > 40) {
+                continue;
+            }
+            if ($text === '') {
+                unset($notes[$name]);
+                continue;
+            }
+            $notes[$name] = mb_substr($text, 0, 80);
+        }
+    }
+    $next['foodNotes'] = $notes;
+    return line_doc_write(line_data_dir() . '/line-settings.json', $next);
+}
+
+function line_normalize_time($value, $hourFallback) {
+    $value = trim((string) $value);
+    if (preg_match('/^(\d{1,2}):(\d{2})$/', $value, $m)) {
+        $hour = (int) $m[1];
+        $minute = (int) $m[2];
+        if ($hour >= 0 && $hour <= 23 && $minute >= 0 && $minute <= 59) {
+            return sprintf('%02d:%02d', $hour, $minute);
+        }
+    }
+    $hourFallback = max(0, min(23, (int) $hourFallback));
+    return sprintf('%02d:00', $hourFallback);
+}
+
+function line_send_time() {
+    $settings = line_settings();
+    return line_normalize_time($settings['sendTime'] ?? '', (int) ($settings['sendHour'] ?? 7));
+}
+
+function line_food_note($food) {
+    $food = trim((string) $food);
+    if ($food === '') {
+        return '';
+    }
+    $notes = line_settings()['foodNotes'] ?? [];
+    if (is_array($notes)) {
+        foreach ([$food, str_replace('定食', '', $food)] as $key) {
+            $key = trim($key);
+            if ($key !== '' && isset($notes[$key]) && trim((string) $notes[$key]) !== '') {
+                return trim((string) $notes[$key]);
+            }
+        }
+    }
+    $map = [
+        'とんかつ' => 'サクサクの衣とジューシーなお肉が楽しめる人気の定食！',
+        '豚カツ' => 'サクサクの衣とジューシーなお肉が楽しめる人気の定食！',
+        'カレーライス' => 'スパイスの香りとコクを楽しめる、食べ応えのある一品！',
+        '豚マヨネーズ' => '豚肉の旨みに、まろやかなマヨネーズが合わさった一品！',
+        '豚マヨ' => '豚肉の旨みに、まろやかなマヨネーズが合わさった一品！',
+    ];
+    uksort($map, function ($a, $b) {
+        return mb_strlen($b) <=> mb_strlen($a);
+    });
+    foreach ($map as $name => $text) {
+        if (mb_strpos($food, $name) !== false) {
+            return $text;
+        }
+    }
+    return '';
+}
+
+function line_reserve_decision($now, $openAt, $slots, $earlyEnabled) {
+    $now = line_normalize_time($now, 0);
+    $openAt = line_normalize_time($openAt, 7);
+    if ($earlyEnabled && $now < $openAt) {
+        return [
+            'ok' => false,
+            'mode' => 'wait',
+            'message' => 'ラッキー予約は' . $openAt . 'から受付開始です。開始時刻になってから、もう一度お試しください。',
+        ];
+    }
+    if ($slots === null) {
+        return ['ok' => true, 'mode' => 'open', 'message' => ''];
+    }
+    foreach ($slots as $index => $slot) {
+        $start = $slot['startTime'];
+        $end = $slot['endTime'];
+        if ($earlyEnabled && $index === 0 && $openAt < $start) {
+            $start = $openAt;
+        }
+        if ($earlyEnabled && $start < $openAt) {
+            $start = $openAt;
+        }
+        if ($now >= $start && $now <= $end) {
+            return ['ok' => true, 'mode' => 'normal', 'message' => ''];
+        }
+    }
+    $next = $slots[0]['startTime'];
+    foreach ($slots as $slot) {
+        if ($slot['startTime'] > $now) {
+            $next = $slot['startTime'];
+            break;
+        }
+    }
+    return [
+        'ok' => false,
+        'mode' => 'wait',
+        'message' => 'まだ予約の時間の前だよ。予約できるのは ' . $next . ' からだよ。',
+    ];
 }
 
 function line_secret_from_file() {
@@ -314,7 +472,7 @@ function line_remove_user($userId) {
 function line_budget() {
     $file = line_data_dir() . '/line-push.json';
     $month = date('Y-m');
-    $data = line_read_json($file, []);
+    $data = line_doc($file, []);
     if (!is_array($data) || ($data['month'] ?? '') !== $month) {
         $data = ['month' => $month, 'sent' => 0, 'days' => [], 'lastError' => ''];
     }
@@ -326,7 +484,7 @@ function line_budget() {
 }
 
 function line_save_budget($data) {
-    return line_write_json(line_data_dir() . '/line-push.json', $data);
+    return line_doc_write(line_data_dir() . '/line-push.json', $data);
 }
 
 function line_site_base() {
@@ -600,6 +758,10 @@ function line_reservation_batch_error($existing, $incoming) {
         if (!isset($bookable[$date])) {
             return 'この日付は予約できません。最新の画面から選び直してください。';
         }
+        $check = line_can_reserve('');
+        if (empty($check['ok'])) {
+            return (string) ($check['message'] ?? 'まだ予約の時間の前です。');
+        }
         if ($name === '' || $food === '') {
             return '名前とメニューを確認してください。';
         }
@@ -677,46 +839,8 @@ function line_is_early_user($userId, $date = null) {
 }
 
 function line_can_reserve($userId) {
-    $slots = line_slots();
-    if ($slots === null) {
-        return ['ok' => true, 'mode' => 'open', 'message' => ''];
-    }
-    $now = date('H:i');
-    foreach ($slots as $slot) {
-        if ($now >= $slot['startTime'] && $now <= $slot['endTime']) {
-            return ['ok' => true, 'mode' => 'normal', 'message' => ''];
-        }
-    }
     $settings = line_settings();
-    $early = !empty($settings['earlyEnabled']) && line_is_early_user($userId);
-    if ($early) {
-        foreach ($slots as $slot) {
-            $earlyStart = line_sub_minutes($slot['startTime'], (int) $settings['earlyMinutes']);
-            if ($now >= $earlyStart && $now < $slot['startTime']) {
-                return ['ok' => true, 'mode' => 'early', 'message' => ''];
-            }
-        }
-    }
-    $next = $slots[0]['startTime'];
-    foreach ($slots as $slot) {
-        if ($slot['startTime'] > $now) {
-            $next = $slot['startTime'];
-            break;
-        }
-    }
-    if ($early) {
-        $earlyStart = line_sub_minutes($next, (int) $settings['earlyMinutes']);
-        return [
-            'ok' => false,
-            'mode' => 'wait',
-            'message' => 'まだ予約の時間の前だよ。' . $earlyStart . ' から予約できるよ。',
-        ];
-    }
-    return [
-        'ok' => false,
-        'mode' => 'wait',
-        'message' => 'まだ予約の時間の前だよ。予約できるのは ' . $next . ' からだよ。',
-    ];
+    return line_reserve_decision(date('H:i'), line_send_time(), line_slots(), !empty($settings['earlyEnabled']));
 }
 
 function line_hours_text() {
@@ -1943,8 +2067,8 @@ function line_send_early($ignoreHour) {
         $result['lastError'] = (string) (line_budget()['lastError'] ?? '');
         return $result;
     }
-    if (!$ignoreHour && (int) date('G') < (int) $settings['sendHour']) {
-        $result['reason'] = '送りは ' . (int) $settings['sendHour'] . ' 時からです。今すぐ試すときは「今すぐ送る」を押してください。';
+    if (!$ignoreHour && date('H:i') < line_send_time()) {
+        $result['reason'] = '送りは ' . line_send_time() . ' からです。今すぐ試すときは「今すぐ送る」を押してください。';
         $result['lastError'] = (string) (line_budget()['lastError'] ?? '');
         return $result;
     }
@@ -2004,12 +2128,12 @@ function line_send_early($ignoreHour) {
                     }
                 }
             }
-            $minutes = (int) $settings['earlyMinutes'];
-            if ($alreadyOpen) {
-                $text = $name . "さん、ラッキー予約だよ。\nきょうの定食は「" . $food . "」。\nいまから予約できるよ。「予約する」を押してね。";
-            } else {
-                $text = $name . "さん、ラッキー予約だよ。\nきょうの定食は「" . $food . "」。\nふつうより" . $minutes . "分早く予約できるよ。\n「予約する」を押してね。";
+            $note = line_food_note($food);
+            $text = $name . "さん、ラッキー予約だよ。\nきょうの定食は「" . $food . "」。";
+            if ($note !== '') {
+                $text .= "\n" . $note;
             }
+            $text .= "\n" . line_send_time() . "から予約できるよ。「予約する」を押してね。";
             $key = $row['user']['viewKey'] ?? '';
             if ($key !== '' && $base !== '') {
                 $text .= "\n\n星つきのカレンダー\n" . $base . '/line.html?key=' . rawurlencode($key);
@@ -2040,6 +2164,10 @@ function line_send_early($ignoreHour) {
         }
         $day['sentIds'] = array_values($already);
         $day['closed'] = $result['sent'] > 0 && $result['ok'];
+        if ($day['closed']) {
+            $day['sentAt'] = date('c');
+            $day['sentTime'] = line_send_time();
+        }
         if (!$result['ok'] && (int) ($day['tries'] ?? 0) >= 3 && !$ignoreHour) {
             $day['closed'] = true;
         }
@@ -2076,6 +2204,12 @@ function line_preview() {
         'monthSent' => (int) $budget['sent'],
         'limit' => 200,
         'sentToday' => count($budget['days'][$today]['sentIds'] ?? []),
+        'sendTime' => line_send_time(),
+        'opensAt' => line_send_time(),
+        'lastSentAt' => (string) ($budget['days'][$today]['sentAt'] ?? ''),
+        'sentTime' => (string) ($budget['days'][$today]['sentTime'] ?? ''),
+        'foodNote' => line_food_note($food),
+        'autoSend' => !empty($settings['earlyEnabled']),
         'lastError' => (string) ($budget['lastError'] ?? ''),
         'hasToken' => $secret['channelAccessToken'] !== '',
         'hasSecret' => $secret['channelSecret'] !== '',

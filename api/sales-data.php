@@ -15,6 +15,7 @@ if (!defined('SALES_DATA_INTERNAL')) {
 }
 
 require_once __DIR__ . '/supabase-store.php';
+require_once __DIR__ . '/crowd-predict.php';
 $dataDir = __DIR__ . '/../data';
 $file = $dataDir . '/sales-data.json';
 $GLOBALS['SALES_DATA_FILE'] = $file;
@@ -78,7 +79,8 @@ function addReservationDetail($reservation) {
     $date = $reservation['date'] ?? date('Y-m-d');
     
     // 日付が存在しない場合は初期化
-    if (!isset($salesData[$date]) || !is_array($salesData[$date])) {
+    $existed = isset($salesData[$date]) && is_array($salesData[$date]);
+    if (!$existed) {
         $salesData[$date] = [
             'reservations' => 0,
             'people' => 0,
@@ -86,6 +88,7 @@ function addReservationDetail($reservation) {
             'reservationList' => []
         ];
     }
+    crowd_stamp_record($salesData[$date], !$existed);
     
     // reservationListが存在しない場合は初期化
     if (!isset($salesData[$date]['reservationList']) || !is_array($salesData[$date]['reservationList'])) {
@@ -135,7 +138,8 @@ function saveAllReservations($reservations) {
     foreach ($reservations as $reservation) {
         $date = $reservation['date'] ?? date('Y-m-d');
         
-        if (!isset($salesData[$date]) || !is_array($salesData[$date])) {
+        $existed = isset($salesData[$date]) && is_array($salesData[$date]);
+        if (!$existed) {
             $salesData[$date] = [
                 'reservations' => 0,
                 'people' => 0,
@@ -143,6 +147,7 @@ function saveAllReservations($reservations) {
                 'reservationList' => []
             ];
         }
+        crowd_stamp_record($salesData[$date], !$existed);
         
         if (!isset($salesData[$date]['reservationList']) || !is_array($salesData[$date]['reservationList'])) {
             $salesData[$date]['reservationList'] = [];
@@ -188,13 +193,15 @@ function addReservationToSales($date, $food, $people = 1, $verified = false) {
     $salesData = readJsonSafe($file);
     
     // 日付が存在しない場合は初期化
-    if (!isset($salesData[$date])) {
+    $existed = isset($salesData[$date]) && is_array($salesData[$date]);
+    if (!$existed) {
         $salesData[$date] = [
             'reservations' => 0,
             'people' => 0,
             'menuSales' => []
         ];
     }
+    crowd_stamp_record($salesData[$date], !$existed);
     
     // 予約数を+1
     $salesData[$date]['reservations'] += $people;
@@ -222,9 +229,10 @@ function updateVerificationStatus($date, $food, $people = 1) {
     
     $salesData = readJsonSafe($file);
     
-    if (!isset($salesData[$date])) {
+    if (!isset($salesData[$date]) || !is_array($salesData[$date])) {
         return false;
     }
+    crowd_stamp_record($salesData[$date], false);
     
     // 来客数を+1
     $salesData[$date]['people'] += $people;

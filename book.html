@@ -693,6 +693,11 @@
     }
 
     function isWithinReservationHours() {
+      const opensAt = reservationTimesSettings && reservationTimesSettings.reserveOpensAt ? reservationTimesSettings.reserveOpensAt : '';
+      const now = getCurrentTimeHHMM();
+      if (opensAt && now < opensAt) {
+        return false;
+      }
       if (!reservationTimesSettings || reservationTimesSettings.enabled !== true) {
         return true;
       }
@@ -706,11 +711,12 @@
           return true;
         }
       }
-      const now = getCurrentTimeHHMM();
       for (let i = 0; i < timeSlots.length; i++) {
         const slot = timeSlots[i];
-        const s = (slot.startTime || '').trim();
+        let s = (slot.startTime || '').trim();
         const e = (slot.endTime || '').trim();
+        if (opensAt && i === 0 && opensAt < s) s = opensAt;
+        if (opensAt && s < opensAt) s = opensAt;
         if (s && e && now >= s && now <= e) return true;
       }
       return false;
@@ -1168,6 +1174,9 @@
         await loadReservationTimesSettings();
       }
 
+      if (reservationTimesSettings && reservationTimesSettings.reserveOpensAt && getCurrentTimeHHMM() < reservationTimesSettings.reserveOpensAt) {
+        throw new Error('ラッキー予約は' + reservationTimesSettings.reserveOpensAt + 'から受付開始です。開始時刻になってから、もう一度お試しください。');
+      }
       if (reservationTimesSettings && reservationTimesSettings.enabled === true) {
         if (!isWithinReservationHours()) {
           const text = getReservationHoursDisplayText();
