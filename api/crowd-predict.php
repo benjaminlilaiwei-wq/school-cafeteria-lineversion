@@ -154,7 +154,8 @@ function crowd_load_records() {
                 'day' => $day,
                 'attendance' => (int) ($row['attendance'] ?? 0),
                 'menuSales' => crowd_menu_map($row['menuSales'] ?? []),
-                'useForPrediction' => array_key_exists('useForPrediction', $row) ? (bool) $row['useForPrediction'] : false,
+                'useForPrediction' => crowd_is_trainable($row),
+                'eligibility' => (string) ($row['eligibility'] ?? ''),
                 'savedAt' => (string) ($row['savedAt'] ?? ''),
                 'eligibleAt' => (string) ($row['eligibleAt'] ?? ''),
             ];
@@ -442,7 +443,16 @@ function crowd_save_settings($useActuals) {
 }
 
 function crowd_is_trainable($row) {
-    return is_array($row) && !empty($row['useForPrediction']);
+    if (!is_array($row)) {
+        return false;
+    }
+    if (!array_key_exists('useForPrediction', $row)) {
+        return true;
+    }
+    if (($row['eligibility'] ?? '') === 'legacy-excluded') {
+        return true;
+    }
+    return !empty($row['useForPrediction']);
 }
 
 function crowd_stamp_record(&$row, $isNew) {
@@ -454,11 +464,6 @@ function crowd_stamp_record(&$row, $isNew) {
         return;
     }
     if (!$isNew) {
-        $row['useForPrediction'] = false;
-        $row['eligibility'] = 'legacy-excluded';
-        if (empty($row['savedAt'])) {
-            $row['savedAt'] = crowd_now_iso();
-        }
         return;
     }
     $on = !empty(crowd_settings()['useActuals']);
@@ -1355,7 +1360,7 @@ function crowd_build_prediction($targetDate) {
         $lines[] = 'この判断にChatGPTは使っていません。';
     } elseif ($prediction === null) {
         $lines[] = '予測データを蓄積中です。';
-        $lines[] = '予約と来店の人数は保存しています。予測への反映がOFFのあいだの記録と、それより前の記録は計算に入れていません。';
+        $lines[] = '予約と来店の人数は保存しています。機能を加える前から入っていた実績は計算に使います。反映がOFFのあいだに新しく記録した日は計算に入れていません。';
     } else {
         $lines[] = '予測来客数: ' . $prediction . '人';
         if (($context['sentence'] ?? '') !== '') {
