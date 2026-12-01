@@ -828,9 +828,9 @@
                   <input type="text" id="line-food-note" maxlength="80" placeholder="例: サクサクの衣とジューシーなお肉が楽しめる人気の定食！">
                 </div>
                 <p id="line-early-status">読み込んでいます…</p>
-                <p>「今すぐ送る」は、いま登録している人に本番のメッセージを送ります。時刻前の試し送りにも使えます。同じ日に送れた人へは、もう一度送りません。</p>
+                <p>「この内容を保存する」を押しても、LINEは送られません。設定を覚えるだけです。ラッキー予約は1日1回だけ送ります。設定した時刻に自動で送るか、「今すぐ送る」でその日の1回を使います。一度届いた日は、同じ日にもう一度は送られません。</p>
                 <button type="button" class="btn btn-primary" onclick="saveLineSettings()">この内容を保存する</button>
-                <button type="button" class="btn btn-secondary" onclick="sendLineEarly()">今すぐ送る</button>
+                <button type="button" class="btn btn-secondary" id="line-send-now" onclick="sendLineEarly()">今すぐ送る（1日1回）</button>
                 <p id="line-save-state"></p>
               </div>
               <div class="admin-card">
@@ -4026,7 +4026,13 @@
               + ' / 予約受付開始: ' + (data.opensAt || when)
               + ' / 次回の送信予定: ' + (data.sentToday > 0 ? '翌営業日の ' + when : 'きょうの ' + when)
               + ' / 最後に送信: ' + (data.lastSentAt ? String(data.lastSentAt).replace('T', ' ').slice(0, 16) : 'まだ')
-              + ' / 状態: ' + (data.sentToday > 0 ? 'きょう送信済み' : 'きょうは未送信');
+              + ' / 状態: ' + (data.sentToday > 0 ? 'きょうは送信済み。同じ日はもう送れません' : 'きょうは未送信');
+          }
+          const sendNow = document.getElementById('line-send-now');
+          if (sendNow) {
+            const sent = (data.sentToday || 0) > 0;
+            sendNow.disabled = sent;
+            sendNow.textContent = sent ? 'きょうは送信済み' : '今すぐ送る（1日1回）';
           }
           lineText('line-secret-state', (data.hasSecret ? 'シークレットは保存済みです。' : 'シークレットはまだです。') + (data.hasToken ? 'トークンは保存済みです。' : 'トークンはまだです。'));
           lineText('line-count', '今月こちらから送った通数: ' + (data.monthSent || 0) + ' / 200。きょう送った人数: ' + (data.sentToday || 0) + '。');
@@ -4042,6 +4048,9 @@
               preview.innerHTML = '<p>きょうの定食「' + escapeLine(data.food) + '」のラッキー予約の候補</p><ul>' + people.map(function (person) {
                 return '<li>' + escapeLine(person.name) + '（好き: ' + escapeLine((person.likes || []).join('、')) + '）</li>';
               }).join('') + '</ul>';
+            }
+            if (data.messageSample) {
+              preview.innerHTML += '<p>届く文面</p><p style="white-space:pre-wrap;">' + escapeLine(data.messageSample) + '</p>';
             }
             if (data.lastError) {
               preview.innerHTML += '<p>前回のエラー: ' + escapeLine(data.lastError) + '</p>';
@@ -4105,7 +4114,7 @@
       }).then(function (res) { return res.json(); }).then(function (data) {
         document.getElementById('line-secret').value = '';
         document.getElementById('line-token').value = '';
-        lineText('line-save-state', data.ok ? '保存しました。' : '保存できませんでした。');
+        lineText('line-save-state', data.ok ? '保存しました。LINEは送っていません。' : '保存できませんでした。');
         loadLineAdmin();
       }).catch(function () {
         lineText('line-save-state', '保存できませんでした。');
@@ -4113,6 +4122,9 @@
     }
 
     function sendLineEarly() {
+      if (!confirm('今日のラッキー予約を今すぐ送ります。1日1回までです。すでに送っている日は送られません。')) {
+        return;
+      }
       lineText('line-save-state', '送っています…');
       fetch('api/line-early.php?action=send', { method: 'POST' })
         .then(function (res) { return res.json(); })

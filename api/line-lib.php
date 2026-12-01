@@ -204,6 +204,27 @@ function line_send_time() {
     return line_normalize_time($settings['sendTime'] ?? '', (int) ($settings['sendHour'] ?? 7));
 }
 
+function line_lucky_text($name, $food, $note, $opensAt) {
+    $name = trim((string) $name);
+    if ($name === '') {
+        $name = 'みんな';
+    }
+    $food = trim((string) $food);
+    $note = trim((string) $note);
+    $opensAt = line_normalize_time($opensAt, 7);
+    $text = $name . "さんへ。\n今日のラッキー予約だよ。このお知らせが届いた人は、" . $opensAt . "からひと足先に予約できるよ。\n\nきょうの定食は「" . $food . "」。";
+    if ($note !== '') {
+        $text .= "\n" . $note;
+    }
+    $text .= "\n\n食べてみたいと思ったら、下の「予約する」を押してね。";
+    return $text;
+}
+
+function line_lucky_already_sent($day) {
+    $ids = is_array($day['sentIds'] ?? null) ? $day['sentIds'] : [];
+    return count($ids) > 0;
+}
+
 function line_food_note($food) {
     $food = trim((string) $food);
     if ($food === '') {
@@ -2068,7 +2089,7 @@ function line_send_early($ignoreHour) {
         return $result;
     }
     if (!$ignoreHour && date('H:i') < line_send_time()) {
-        $result['reason'] = '送りは ' . line_send_time() . ' からです。今すぐ試すときは「今すぐ送る」を押してください。';
+        $result['reason'] = '送りは ' . line_send_time() . ' です。その前に送るときは「今すぐ送る」で、きょうの1回を使います。';
         $result['lastError'] = (string) (line_budget()['lastError'] ?? '');
         return $result;
     }
@@ -2083,8 +2104,8 @@ function line_send_early($ignoreHour) {
         $budget = line_budget();
         $day = $budget['days'][$today] ?? ['sentIds' => [], 'tries' => 0, 'closed' => false];
         $already = $day['sentIds'] ?? [];
-        if (!empty($day['closed']) && count($already) > 0) {
-            $result['reason'] = 'きょうはもう送っています。';
+        if (line_lucky_already_sent($day)) {
+            $result['reason'] = 'きょうのラッキー予約はもう送っています。1日1回までです。';
             $result['monthSent'] = $budget['sent'];
             $result['sent'] = count($already);
             $result['lastError'] = (string) ($budget['lastError'] ?? '');
@@ -2118,22 +2139,8 @@ function line_send_early($ignoreHour) {
                 continue;
             }
             $name = $row['user']['name'] ?? 'みんな';
-            $slots = line_slots();
-            $now = date('H:i');
-            $alreadyOpen = $slots === null;
-            if (is_array($slots)) {
-                foreach ($slots as $slot) {
-                    if ($now >= $slot['startTime'] && $now <= $slot['endTime']) {
-                        $alreadyOpen = true;
-                    }
-                }
-            }
             $note = line_food_note($food);
-            $text = $name . "さん、ラッキー予約だよ。\nきょうの定食は「" . $food . "」。";
-            if ($note !== '') {
-                $text .= "\n" . $note;
-            }
-            $text .= "\n" . line_send_time() . "から予約できるよ。「予約する」を押してね。";
+            $text = line_lucky_text($name, $food, $note, line_send_time());
             $key = $row['user']['viewKey'] ?? '';
             if ($key !== '' && $base !== '') {
                 $text .= "\n\n星つきのカレンダー\n" . $base . '/line.html?key=' . rawurlencode($key);
@@ -2163,7 +2170,7 @@ function line_send_early($ignoreHour) {
             $day['tries'] = (int) ($day['tries'] ?? 0) + 1;
         }
         $day['sentIds'] = array_values($already);
-        $day['closed'] = $result['sent'] > 0 && $result['ok'];
+        $day['closed'] = count($day['sentIds']) > 0;
         if ($day['closed']) {
             $day['sentAt'] = date('c');
             $day['sentTime'] = line_send_time();
@@ -2209,6 +2216,7 @@ function line_preview() {
         'lastSentAt' => (string) ($budget['days'][$today]['sentAt'] ?? ''),
         'sentTime' => (string) ($budget['days'][$today]['sentTime'] ?? ''),
         'foodNote' => line_food_note($food),
+        'messageSample' => $food === '' ? '' : line_lucky_text('（名前）', $food, line_food_note($food), line_send_time()),
         'autoSend' => !empty($settings['earlyEnabled']),
         'lastError' => (string) ($budget['lastError'] ?? ''),
         'hasToken' => $secret['channelAccessToken'] !== '',
