@@ -23,7 +23,19 @@ function cafeteria_ids() {
         'crowd-settings.json' => 16,
         'line-settings.json' => 17,
         'line-push.json' => 18,
+        'account-links.json' => 19,
+        'link-codes.json' => 20,
+        'google-users.json' => 21,
+        'crowd-model.json' => 22,
     ];
+}
+
+function cafeteria_cache_forget($path) {
+    $id = cafeteria_id_from_path($path);
+    if ($id === null || !isset($GLOBALS['cafeteria_cache']) || !is_array($GLOBALS['cafeteria_cache'])) {
+        return;
+    }
+    unset($GLOBALS['cafeteria_cache'][$id]);
 }
 
 function cafeteria_id_from_path($path) {

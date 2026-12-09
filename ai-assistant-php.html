@@ -900,7 +900,7 @@
                     apiGet('holidays.php'),
                     apiGet('daily-menu.php'),
                     apiGet('reservation-times.php'),
-                    fetch(API_BASE + 'sales-data.php?reservations=true', { cache: 'no-store' }).then(r => r.json())
+                    fetch(API_BASE + 'reservation-summary.php', { cache: 'no-store' }).then(r => r.json())
                 ]);
 
                 const today = new Date().toISOString().split('T')[0];
@@ -908,8 +908,7 @@
                 const todayHoliday = (holidays || []).find(h => h.date === today);
 
                 // 予約人数（本日）
-                const todaysReservations = (reservations || []).filter(r => (r.createdAt || '').startsWith(today));
-                const reservationCount = todaysReservations.length;
+                const reservationCount = Number((reservations && reservations.total) || 0);
 
                 // 来客数予測を取得（ai-advice.phpから）
                 let predictionNumber = null;
@@ -1431,6 +1430,7 @@
         // デフォルト応答関数を削除しました
         // AIが実際に動作しているかどうかを確認するため、デフォルト応答は使用しません
     </script>
+    <script src="auth-nav.js"></script>
 </body>
 
 </html>

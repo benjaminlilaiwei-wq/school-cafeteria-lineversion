@@ -790,8 +790,18 @@ function line_reservation_batch_error($existing, $incoming) {
             if (!is_array($other) || (string) ($other['id'] ?? '') === $id) {
                 continue;
             }
-            if (trim((string) ($other['name'] ?? '')) === $name && (string) ($other['date'] ?? '') === $date) {
-                return '同じ日に同じ名前の予約が重なっています。';
+            if ((string) ($other['date'] ?? '') !== $date) {
+                continue;
+            }
+            $leftSub = trim((string) ($row['googleSub'] ?? ''));
+            $rightSub = trim((string) ($other['googleSub'] ?? ''));
+            $leftLine = trim((string) ($row['lineUserId'] ?? ''));
+            $rightLine = trim((string) ($other['lineUserId'] ?? ''));
+            $sameSub = $leftSub !== '' && $rightSub !== '' && hash_equals($leftSub, $rightSub);
+            $sameLine = $leftLine !== '' && $rightLine !== '' && hash_equals($leftLine, $rightLine);
+            $bothLegacy = $leftSub === '' && $rightSub === '' && $leftLine === '' && $rightLine === '';
+            if ($sameSub || $sameLine || ($bothLegacy && trim((string) ($other['name'] ?? '')) === $name)) {
+                return '同じ日に、同じ人の予約が重なっています。';
             }
         }
     }
@@ -1473,10 +1483,35 @@ function line_with_lock($callback) {
     }
 }
 
-function line_create_reservation($name, $food, $date = null) {
+function line_reservation_owner($owner) {
+    $owner = is_array($owner) ? $owner : [];
+    $lineUserId = trim((string) ($owner['lineUserId'] ?? ''));
+    $googleSub = trim((string) ($owner['googleSub'] ?? ''));
+    if (!function_exists('auth_sub_for_line')) {
+        require_once __DIR__ . '/auth-lib.php';
+    }
+    if ($googleSub === '' && $lineUserId !== '') {
+        $googleSub = auth_sub_for_line($lineUserId);
+    }
+    if ($lineUserId === '' && $googleSub !== '') {
+        $lineUserId = auth_line_for_sub($googleSub);
+    }
+    $source = (string) ($owner['source'] ?? 'line');
+    if ($source !== 'web' && $source !== 'line') {
+        $source = 'line';
+    }
+    return [$googleSub, $lineUserId, $source];
+}
+
+function line_create_reservation($name, $food, $date = null, $owner = []) {
     try {
-        return line_with_lock(function () use ($name, $food, $date) {
+        return line_with_lock(function () use ($name, $food, $date, $owner) {
         line_ensure_sales();
+        [$googleSub, $lineUserId, $source] = line_reservation_owner($owner);
+        $check = line_can_reserve($lineUserId);
+        if (empty($check['ok'])) {
+            return ['ok' => false, 'message' => (string) ($check['message'] ?? 'まだ予約の時間の前だよ。')];
+        }
         $today = is_string($date) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $date) ? $date : date('Y-m-d');
         if (!in_array($today, line_bookable_dates(), true)) {
             return ['ok' => false, 'message' => 'この日付は予約できないよ。最新のメニューから選び直してね。'];
@@ -1498,10 +1533,10 @@ function line_create_reservation($name, $food, $date = null) {
         }
         $existing = getAllReservations();
         foreach ($existing as $row) {
-            if (!is_array($row)) {
+            if (!is_array($row) || ($row['date'] ?? '') !== $today) {
                 continue;
             }
-            if (($row['date'] ?? '') === $today && trim((string) ($row['name'] ?? '')) === $name) {
+            if (auth_same_owner($row, $googleSub, $lineUserId)) {
                 $num = sprintf('%03d', (int) ($row['reservationNumber'] ?? 0));
                 return ['ok' => false, 'message' => line_date_caption($today) . 'はもう予約してあるよ。番号は ' . $num . ' だよ。'];
             }
@@ -1523,12 +1558,9 @@ function line_create_reservation($name, $food, $date = null) {
         if ($number === null) {
             return ['ok' => false, 'message' => 'きょうの予約がいっぱいだよ。食堂の人に聞いてね。'];
         }
-        if ((int) $stock !== -1) {
-            $menus[$index]['stock'] = (int) $stock - 1;
-            line_write_json(line_data_dir() . '/menu.json', $menus);
-        }
         $reservation = [
             'id' => (int) round(microtime(true) * 1000),
+            'reservationId' => bin2hex(random_bytes(8)),
             'date' => $today,
             'time' => date('H:i'),
             'name' => $name,
@@ -1536,13 +1568,26 @@ function line_create_reservation($name, $food, $date = null) {
             'people' => 1,
             'food' => $food,
             'reservationNumber' => $number,
-            'source' => 'line',
+            'source' => $source,
+            'googleSub' => $googleSub,
+            'lineUserId' => $lineUserId,
             'verified' => false,
         ];
         if (!addReservationDetail($reservation)) {
             return ['ok' => false, 'message' => '予約を保存できなかったよ。もう一度押してね。'];
         }
-        return ['ok' => true, 'number' => $number, 'food' => $food, 'name' => $name];
+        if ((int) $stock !== -1) {
+            $menus[$index]['stock'] = (int) $stock - 1;
+            line_write_json(line_data_dir() . '/menu.json', $menus);
+        }
+        return [
+            'ok' => true,
+            'number' => $number,
+            'food' => $food,
+            'name' => $name,
+            'date' => $today,
+            'time' => $reservation['time'],
+        ];
         });
     } catch (Throwable $e) {
         $budget = line_budget();
@@ -1552,17 +1597,122 @@ function line_create_reservation($name, $food, $date = null) {
     }
 }
 
-function line_find_reservation($name, $date) {
+function line_cancel_owned_reservation($googleSub, $reservationId) {
+    $googleSub = trim((string) $googleSub);
+    $reservationId = trim((string) $reservationId);
+    if ($googleSub === '' || $reservationId === '' || strlen($reservationId) > 80) {
+        return ['ok' => false, 'status' => 400, 'message' => 'キャンセルする予約を確認できませんでした。'];
+    }
+    try {
+        return line_with_lock(function () use ($googleSub, $reservationId) {
+            line_ensure_sales();
+            $lineUserId = function_exists('auth_line_for_sub') ? auth_line_for_sub($googleSub) : '';
+            $file = salesDataFile();
+            $salesData = readJsonSafe($file);
+            if (!empty($GLOBALS['sales_read_error'])) {
+                return ['ok' => false, 'status' => 503, 'message' => '予約を読み込めませんでした。時間をおいてもう一度お試しください。'];
+            }
+            $foundDate = '';
+            $found = null;
+            foreach ($salesData as $date => $day) {
+                if (!is_array($day) || !is_array($day['reservationList'] ?? null)) {
+                    continue;
+                }
+                foreach ($day['reservationList'] as $row) {
+                    if (!is_array($row) || !auth_same_owner($row, $googleSub, $lineUserId)) {
+                        continue;
+                    }
+                    $ids = [(string) ($row['reservationId'] ?? ''), (string) ($row['id'] ?? '')];
+                    if (!in_array($reservationId, $ids, true)) {
+                        continue;
+                    }
+                    $foundDate = (string) $date;
+                    $found = $row;
+                    break 2;
+                }
+            }
+            if ($found === null) {
+                return ['ok' => false, 'status' => 404, 'message' => 'その予約は見つかりませんでした。'];
+            }
+            $verified = isset($found['verified']) && ($found['verified'] === true || $found['verified'] === 'true' || $found['verified'] === 1);
+            $received = isset($found['received']) && ($found['received'] === true || $found['received'] === 'true' || $found['received'] === 1);
+            if ($verified || $received) {
+                return ['ok' => false, 'status' => 400, 'message' => 'すでに確認済みの予約は、ここではキャンセルできません。'];
+            }
+            if ((string) ($found['date'] ?? '') < date('Y-m-d')) {
+                return ['ok' => false, 'status' => 400, 'message' => '過ぎた日の予約はキャンセルできません。'];
+            }
+            $kept = [];
+            foreach ($salesData[$foundDate]['reservationList'] as $row) {
+                if (!is_array($row)) {
+                    continue;
+                }
+                $ids = [(string) ($row['reservationId'] ?? ''), (string) ($row['id'] ?? '')];
+                if (in_array($reservationId, $ids, true) && auth_same_owner($row, $googleSub, $lineUserId)) {
+                    continue;
+                }
+                $kept[] = $row;
+            }
+            $salesData[$foundDate]['reservationList'] = $kept;
+            $salesData[$foundDate]['reservations'] = 0;
+            $salesData[$foundDate]['people'] = 0;
+            $salesData[$foundDate]['menuSales'] = [];
+            foreach ($kept as $row) {
+                $people = (int) ($row['people'] ?? 1);
+                $salesData[$foundDate]['reservations'] += $people;
+                $rowVerified = isset($row['verified']) && ($row['verified'] === true || $row['verified'] === 'true' || $row['verified'] === 1);
+                if ($rowVerified) {
+                    $salesData[$foundDate]['people'] += $people;
+                    $rowFood = (string) ($row['food'] ?? '');
+                    if ($rowFood !== '') {
+                        if (!isset($salesData[$foundDate]['menuSales'][$rowFood])) {
+                            $salesData[$foundDate]['menuSales'][$rowFood] = 0;
+                        }
+                        $salesData[$foundDate]['menuSales'][$rowFood] += $people;
+                    }
+                }
+            }
+            if (!writeJsonSafe($file, $salesData)) {
+                return ['ok' => false, 'status' => 503, 'message' => 'キャンセルを保存できませんでした。もう一度お試しください。'];
+            }
+            $food = (string) ($found['food'] ?? '');
+            if ($food !== '') {
+                $menus = line_menus();
+                foreach ($menus as $i => $menu) {
+                    if (($menu['name'] ?? '') !== $food) {
+                        continue;
+                    }
+                    if ((int) ($menu['stock'] ?? 0) !== -1) {
+                        $menus[$i]['stock'] = (int) $menu['stock'] + 1;
+                        line_write_json(line_data_dir() . '/menu.json', $menus);
+                    }
+                    break;
+                }
+            }
+            return ['ok' => true];
+        });
+    } catch (Throwable $e) {
+        return ['ok' => false, 'status' => 500, 'message' => 'キャンセルできませんでした。もう一度お試しください。'];
+    }
+}
+
+function line_find_reservation($name, $date, $lineUserId = '') {
     line_ensure_sales();
+    $lineUserId = trim((string) $lineUserId);
+    $fallback = null;
     foreach (getAllReservations() as $row) {
-        if (!is_array($row)) {
+        if (!is_array($row) || ($row['date'] ?? '') !== $date) {
             continue;
         }
-        if (($row['date'] ?? '') === $date && trim((string) ($row['name'] ?? '')) === $name) {
+        if ($lineUserId !== '' && hash_equals($lineUserId, trim((string) ($row['lineUserId'] ?? '')))) {
             return $row;
         }
+        $legacy = trim((string) ($row['lineUserId'] ?? '')) === '' && trim((string) ($row['googleSub'] ?? '')) === '';
+        if ($fallback === null && $legacy && trim((string) ($row['name'] ?? '')) === $name) {
+            $fallback = $row;
+        }
     }
-    return null;
+    return $fallback;
 }
 
 function line_user_by_key($key) {
@@ -1844,7 +1994,7 @@ function line_check_text($user) {
     if ($name === '') {
         return '先にアンケートでフルネームを入れてね。';
     }
-    $row = line_find_reservation($name, date('Y-m-d'));
+    $row = line_find_reservation($name, date('Y-m-d'), (string) ($user['userId'] ?? ''));
     if (!$row) {
         return $name . 'さんの、きょうの予約はまだないよ。';
     }
@@ -2010,7 +2160,10 @@ function line_book_food($user, $food) {
         line_store_user($user);
         return [line_text('もう一度、下のメニューの「予約する」から選んでね。')];
     }
-    $made = line_create_reservation($name, $food, $date);
+    $made = line_create_reservation($name, $food, $date, [
+        'lineUserId' => (string) ($user['userId'] ?? ''),
+        'source' => 'line',
+    ]);
     $user = line_clear_flow($user);
     if (!$made['ok']) {
         $user['pendingFood'] = $food;
@@ -3005,7 +3158,13 @@ function line_handle_event($event) {
         $msgType = $event['message']['type'] ?? '';
         if ($msgType === 'text') {
             $text = (string) ($event['message']['text'] ?? '');
-            if (line_survey_finished($user) && line_is_survey_return_word($text)) {
+            if (!function_exists('auth_line_link_messages')) {
+                require_once __DIR__ . '/auth-lib.php';
+            }
+            $linked = auth_line_link_messages($user, $text, (string) ($event['webhookEventId'] ?? ($event['id'] ?? '')));
+            if ($linked !== null) {
+                $messages = $linked;
+            } elseif (line_survey_finished($user) && line_is_survey_return_word($text)) {
                 $user['needsLineAck'] = false;
                 line_store_user($user);
                 $messages = line_survey_ack_messages($user);

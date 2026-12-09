@@ -218,19 +218,14 @@
     </nav>
     <header class="page-intro">
       <h1>今までの予約を見る</h1>
-      <p class="lead">名前を入れて「探す」を押すと、これまで頼んだメニューが見られます。</p>
+      <p class="lead">Googleでログインすると、自分の予約だけが見られます。</p>
     </header>
 
     <main>
       <section class="mamori-card">
-        <h2>名前で探す</h2>
-        <div class="search-box">
-          <div class="form-group">
-            <label for="name-input">名前（一部だけでも探せます）</label>
-            <input type="text" id="name-input" placeholder="例: 田中" autocomplete="off">
-          </div>
-          <button type="button" class="btn-search" id="btn-search">探す</button>
-        </div>
+        <h2>自分の予約</h2>
+        <p id="mamori-login"></p>
+        <button type="button" class="btn-search" id="btn-search">自分の予約を見る</button>
       </section>
 
       <div id="stats-section" class="mamori-card" style="display: none;">
@@ -270,7 +265,7 @@
       </div>
 
       <div id="empty-section" class="mamori-card empty-state">
-        <p>名前を入れて「探す」を押すと、これまでの予約が出ます。</p>
+        <p>ログインすると、これまでの自分の予約が出ます。</p>
         <p>回数や、よく頼んだメニューも見られます。</p>
       </div>
     </main>
@@ -297,9 +292,15 @@
     }
 
     async function fetchReservations() {
-      const res = await fetch(API_BASE + 'sales-data.php?reservations=true', { cache: 'no-store' });
-      if (!res.ok) throw new Error('予約データの取得に失敗しました');
-      return await res.json();
+      const res = await fetch(API_BASE + 'my-reservations.php', { credentials: 'same-origin', cache: 'no-store' });
+      if (res.status === 401) {
+        const err = new Error('ログインすると、自分の予約を見られます。');
+        err.needLogin = true;
+        throw err;
+      }
+      const payload = await res.json().catch(function () { return {}; });
+      if (!res.ok) throw new Error(payload.error || '予約データの取得に失敗しました');
+      return payload.reservations || [];
     }
 
     function buildStats(reservations) {
@@ -386,39 +387,25 @@
     }
 
     async function doSearch() {
-      const nameInput = document.getElementById('name-input');
-      const query = (nameInput.value || '').trim();
       const statsSection = document.getElementById('stats-section');
       const listSection = document.getElementById('list-section');
       const emptySection = document.getElementById('empty-section');
 
-      if (!query) {
-        emptySection.style.display = 'block';
-        emptySection.innerHTML = '<p>名前を入力してから検索してください。</p>';
-        statsSection.style.display = 'none';
-        listSection.style.display = 'none';
-        return;
-      }
-
       try {
-        const all = await fetchReservations();
-        if (!Array.isArray(all)) {
+        const filtered = await fetchReservations();
+        if (!Array.isArray(filtered)) {
           document.getElementById('empty-section').style.display = 'block';
           document.getElementById('empty-section').innerHTML = '<p>予約データの形式が正しくありません。</p>';
           statsSection.style.display = 'none';
           listSection.style.display = 'none';
           return;
         }
-        const filtered = all.filter(r => {
-          const name = (r.name || '').trim();
-          return name.indexOf(query) !== -1 || query.indexOf(name) !== -1;
-        });
 
         if (filtered.length === 0) {
           statsSection.style.display = 'none';
           listSection.style.display = 'none';
           emptySection.style.display = 'block';
-          emptySection.innerHTML = '<p>「' + escapeHtml(query) + '」に一致する予約は見つかりませんでした。</p>';
+          emptySection.innerHTML = '<p>現在予約はありません。</p>';
           return;
         }
 
@@ -430,17 +417,25 @@
         emptySection.style.display = 'none';
       } catch (e) {
         emptySection.style.display = 'block';
-        emptySection.innerHTML = '<p>エラー: ' + escapeHtml(e.message) + '</p>';
+        const login = e && e.needLogin
+          ? '<p><a class="btn-search" href="api/auth/google-start.php?next=mamori.html">Googleでログイン</a></p>'
+          : '';
+        emptySection.innerHTML = '<p>' + escapeHtml(e.message) + '</p>' + login;
         statsSection.style.display = 'none';
         listSection.style.display = 'none';
       }
     }
 
     document.getElementById('btn-search').addEventListener('click', doSearch);
-    document.getElementById('name-input').addEventListener('keydown', function (e) {
-      if (e.key === 'Enter') doSearch();
+    document.addEventListener('olimeal-auth', function (event) {
+      const note = document.getElementById('mamori-login');
+      const data = event.detail || {};
+      if (!note) return;
+      note.textContent = data.user ? (data.user.name || '') + ' さんの予約です。' : 'まだログインしていません。';
+      if (data.user) doSearch();
     });
   </script>
+  <script src="auth-nav.js"></script>
 </body>
 
 </html>

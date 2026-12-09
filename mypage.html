@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>マイページ - OliMeal</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="olimeal-interior.css">
+</head>
+<body class="olimeal-interior">
+  <div class="container">
+    <nav class="site-nav" aria-label="主なメニュー">
+      <a class="site-nav-brand" href="index.html" aria-label="OliMeal ホーム">
+        <img src="olimeal-logo.png" alt="OliMeal ロゴ" class="logo-nav-image">
+      </a>
+      <div class="site-nav-links">
+        <a href="index.html">ホーム</a>
+        <a href="book.html">予約する</a>
+        <a href="verification.html">予約を確認</a>
+        <a href="mypage.html" class="is-here">マイページ</a>
+        <a href="allergy.html">アレルギー</a>
+      </div>
+    </nav>
+    <header class="page-intro">
+      <h1>マイページ</h1>
+      <p class="lead">Googleアカウントで、予約とLINEの設定をまとめて見られます。</p>
+    </header>
+    <main id="mypage">
+      <p>読み込んでいます。</p>
+    </main>
+  </div>
+  <script src="auth-nav.js"></script>
+  <script>
+    function esc(value) {
+      return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
+        return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+      });
+    }
+
+    function authData() {
+      return window.OliMealAuth || { user: null, csrf: '' };
+    }
+
+    function postJson(url, body) {
+      return fetch(url, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': authData().csrf || ''
+        },
+        body: JSON.stringify(body || {})
+      }).then(function (res) {
+        return res.json().catch(function () { return {}; }).then(function (data) {
+          data.status = res.status;
+          return data;
+        });
+      });
+    }
+
+    function accountHtml(user) {
+      var photo = user.picture ? '<img class="auth-photo" src="' + esc(user.picture) + '" alt="">' : '';
+      return '<section class="account-card"><h2>アカウント</h2><p class="auth-user">' + photo +
+        '<span>' + esc(user.name || '名前なし') + '</span></p>' +
+        '<p>メールアドレス: ' + esc(user.email || '取得できませんでした') + '</p>' +
+        '<p>システムID: <code id="my-sub">' + esc(user.sub || '') + '</code></p>' +
+        '<p class="help-note">システムIDは、管理者登録のときに使います。予約の名前には使いません。</p></section>';
+    }
+
+    function lineHtml(status) {
+      if (status && status.linked) {
+        return '<section class="account-card"><h2>LINE連携</h2><p>連携済みです。</p>' +
+          (status.linkedAt ? '<p>連携した日: ' + esc(status.linkedAt.replace('T', ' ').slice(0, 16)) + '</p>' : '') +
+          '<button type="button" class="btn btn-secondary" id="unlink-btn">連携を解除する</button>' +
+          '<p id="link-message"></p></section>';
+      }
+      var url = status && status.addUrl ? '<p><a class="btn btn-primary" href="' + esc(status.addUrl) + '" target="_blank" rel="noopener">LINE公式アカウントを開く</a></p>' : '<p>LINE公式アカウントを開いて、下のコードをトークに送ってください。友だち追加のURLは、食堂の管理画面で設定されています。</p>';
+      return '<section class="account-card"><h2>LINE連携</h2><p>まだ連携していません。</p>' +
+        '<button type="button" class="btn btn-primary" id="link-btn">LINEと連携する</button>' +
+        '<div id="link-code"></div>' + url + '<p id="link-message"></p></section>';
+    }
+
+    function reservationHtml(rows) {
+      if (!rows.length) return '<section class="account-card"><h2>あなたの予約</h2><p>現在予約はありません。</p></section>';
+      var html = '<section><h2>あなたの予約</h2><div class="reservation-list">';
+      rows.forEach(function (row) {
+        var where = row.source === 'line' ? 'LINE' : 'Web';
+        var state = row.received ? '受け取り済み' : (row.verified ? '確認済み' : '予約中');
+        html += '<article class="reservation-item"><h3>' + esc(row.food || 'メニュー未設定') + '</h3>' +
+          '<p>予約日: ' + esc(row.date) + '</p><p>予約時間: ' + esc(row.time) + '</p>' +
+          '<p>予約番号: ' + esc(row.reservationNumberText || row.reservationNumber) + '</p>' +
+          '<p>予約者名: ' + esc(row.name) + '</p><p>人数: ' + esc(row.people || 1) + '</p>' +
+          '<p>状態: ' + state + ' / ' + where + '</p>';
+        if (!row.verified && !row.received && row.date >= new Date().toISOString().slice(0, 10)) {
+          html += '<button type="button" class="btn btn-secondary cancel-reservation" data-id="' + esc(row.reservationId) + '">キャンセル</button>';
+        }
+        html += '</article>';
+      });
+      return html + '</div></section>';
+    }
+
+    function preferenceHtml(prefs, linked) {
+      if (!linked) {
+        return '<section class="account-card"><h2>あなたの食の好み</h2><p>LINEと連携すると、好きな料理やアレルギーをここで確認できます。</p></section>';
+      }
+      prefs = prefs || {};
+      function list(items) {
+        return (items && items.length) ? esc(items.join('、')) : '未設定';
+      }
+      return '<section class="account-card"><h2>あなたの食の好み</h2>' +
+        '<p>LINEでの名前: ' + esc(prefs.name || '未設定') + '</p>' +
+        '<p>好きな料理: ' + list(prefs.likes) + '</p>' +
+        '<p>苦手な食材: ' + list(prefs.avoids) + '</p>' +
+        '<p>アレルギー: ' + list(prefs.allergies) + '</p>' +
+        '<p>食堂の利用頻度: ' + esc(prefs.timesPerWeek || '未設定') + '</p></section>';
+    }
+
+    function recommendHtml(data) {
+      if (!data || !data.linked) {
+        return '<section class="account-card"><h2>あなたへのおすすめ</h2><p>LINEと連携すると、あなたに合った定食をおすすめできます。</p></section>';
+      }
+      if (data.message && !(data.cards || []).length) {
+        return '<section class="account-card"><h2>あなたへのおすすめ</h2><p>' + esc(data.message) + '</p></section>';
+      }
+      var html = '<section><h2>あなたへのおすすめ</h2><div class="recommend-grid">';
+      (data.cards || []).forEach(function (card, index) {
+        var image = card.image && card.image.url ? '<img src="' + esc(card.image.url) + '" alt="">' : '';
+        html += '<article class="recommend-card">' + image +
+          '<h3>' + esc(card.food || '未定') + '</h3>' +
+          '<p>' + esc(card.label || '') + '</p>' +
+          (card.blurb ? '<p>' + esc(card.blurb) + '</p>' : '') +
+          (card.reason ? '<p>おすすめする理由: ' + esc(card.reason) + '</p>' : '') +
+          (card.reserve === 'today' && card.food ? '<p><a class="btn btn-primary" href="book.html?food=' + encodeURIComponent(card.food) + '">予約する</a></p>' : '') +
+          '<div class="vote-row"><button type="button" class="btn btn-secondary vote-btn' + (card.vote && card.vote.vote === 'up' ? ' active' : '') + '" data-index="' + index + '" data-vote="up">👍 合う</button>' +
+          '<button type="button" class="btn btn-secondary vote-btn' + (card.vote && card.vote.vote === 'down' ? ' active' : '') + '" data-index="' + index + '" data-vote="down">👎 あまり合わない</button></div>' +
+          '<select class="vote-reason" id="vote-reason-' + index + '" hidden><option value="">理由を選ぶ</option><option value="dislike_dish">料理が苦手</option><option value="dislike_ingredient">食材が苦手</option><option value="dislike_seasoning">味付けが好みではない</option><option value="want_other">今日は別の料理が食べたい</option><option value="other">その他</option></select>' +
+          '<p class="vote-state" id="vote-state-' + index + '"></p></article>';
+      });
+      return html + '</div></section>';
+    }
+
+    var page = { recommend: null };
+
+    function bind(status) {
+      var linkBtn = document.getElementById('link-btn');
+      if (linkBtn) {
+        linkBtn.addEventListener('click', function () {
+          linkBtn.disabled = true;
+          linkBtn.textContent = '発行しています';
+          postJson('api/line-link-code.php', {}).then(function (data) {
+            linkBtn.disabled = false;
+            linkBtn.textContent = 'LINEと連携する';
+            var box = document.getElementById('link-code');
+            var message = document.getElementById('link-message');
+            if (!data.ok) {
+              if (message) message.textContent = data.error || 'コードを発行できませんでした。';
+              return;
+            }
+            if (box) {
+              box.innerHTML = '<div class="code-box"><p>LINE公式アカウントを開いて、次の連携コードを送ってください。10分で使えなくなります。</p>' +
+                '<p class="code-value">' + esc(data.code) + '</p>' +
+                '<button type="button" class="btn btn-secondary" id="copy-code">コードをコピー</button></div>';
+              var copy = document.getElementById('copy-code');
+              if (copy) copy.addEventListener('click', function () {
+                if (navigator.clipboard) navigator.clipboard.writeText(data.code);
+                copy.textContent = 'コピーしました';
+              });
+            }
+          }).catch(function () {
+            linkBtn.disabled = false;
+            linkBtn.textContent = 'LINEと連携する';
+          });
+        });
+      }
+      var unlink = document.getElementById('unlink-btn');
+      if (unlink) {
+        unlink.addEventListener('click', function () {
+          if (!confirm('LINEとの連携を解除します。予約履歴とアンケートの回答は残ります。')) return;
+          unlink.disabled = true;
+          postJson('api/line-unlink.php', {}).then(function (data) {
+            var message = document.getElementById('link-message');
+            if (message) message.textContent = data.message || data.error || '解除できませんでした。';
+            if (data.ok) setTimeout(loadPage, 600);
+            else unlink.disabled = false;
+          });
+        });
+      }
+      document.querySelectorAll('.cancel-reservation').forEach(function (button) {
+        button.addEventListener('click', function () {
+          if (!confirm('この予約をキャンセルしますか？')) return;
+          button.disabled = true;
+          postJson('api/my-reservations.php', { action: 'cancel', reservationId: button.getAttribute('data-id') }).then(function (data) {
+            if (!data.ok) {
+              button.disabled = false;
+              alert(data.error || 'キャンセルできませんでした。');
+              return;
+            }
+            loadPage();
+          });
+        });
+      });
+      document.querySelectorAll('.vote-reason').forEach(function (select) {
+        select.addEventListener('change', function () {
+          if (!select.value) return;
+          var index = select.id.replace('vote-reason-', '');
+          var down = document.querySelector('.vote-btn[data-index="' + index + '"][data-vote="down"]');
+          if (down) down.click();
+        });
+      });
+      document.querySelectorAll('.vote-btn').forEach(function (button) {
+        button.addEventListener('click', function () {
+          var index = Number(button.getAttribute('data-index'));
+          var card = (page.recommend && page.recommend.cards || [])[index];
+          if (!card) return;
+          var vote = button.getAttribute('data-vote');
+          var reasonBox = document.getElementById('vote-reason-' + index);
+          var reason = '';
+          if (vote === 'down') {
+            if (reasonBox) reasonBox.hidden = false;
+            reason = reasonBox ? reasonBox.value : '';
+            if (!reason) {
+              var stateWait = document.getElementById('vote-state-' + index);
+              if (stateWait) stateWait.textContent = 'あまり合わない理由を選ぶと保存されます。';
+              return;
+            }
+          }
+          button.disabled = true;
+          postJson('api/my-recommend.php', { date: card.date, food: card.food, vote: vote, reason: reason }).then(function (data) {
+            button.disabled = false;
+            var state = document.getElementById('vote-state-' + index);
+            if (state) state.textContent = data.ok ? '評価を保存しました。LINE側にも反映されます。' : (data.error || '保存できませんでした。');
+          });
+        });
+      });
+    }
+
+    function loadPage() {
+      var root = document.getElementById('mypage');
+      var current = authData();
+      if (!current.user) {
+        root.innerHTML = '<section class="account-card"><h2>ログインが必要です</h2><p>Googleアカウントでログインすると、予約とおすすめを見られます。</p><p><a class="btn btn-primary" href="api/auth/google-start.php?next=mypage.html">Googleでログイン</a></p></section>';
+        return;
+      }
+      root.innerHTML = '<p>読み込んでいます。</p>';
+      Promise.all([
+        fetch('api/line-link-status.php', { credentials: 'same-origin', cache: 'no-store' }).then(function (res) { return res.json(); }),
+        fetch('api/my-reservations.php', { credentials: 'same-origin', cache: 'no-store' }).then(function (res) { return res.json(); }),
+        fetch('api/my-recommend.php', { credentials: 'same-origin', cache: 'no-store' }).then(function (res) { return res.json(); })
+      ]).then(function (results) {
+        var status = results[0] || {};
+        var reservations = (results[1] && results[1].reservations) || [];
+        page.recommend = results[2] || {};
+        root.innerHTML = accountHtml(current.user) + lineHtml(status) + reservationHtml(reservations) + recommendHtml(page.recommend) + preferenceHtml(page.recommend.preferences, page.recommend.linked);
+        bind(status);
+      }).catch(function () {
+        root.innerHTML = '<section class="account-card"><p>読み込めませんでした。ページを開き直してください。</p></section>';
+      });
+    }
+
+    document.addEventListener('olimeal-auth', loadPage);
+    if (window.OliMealAuth) loadPage();
+  </script>
+</body>
+</html>

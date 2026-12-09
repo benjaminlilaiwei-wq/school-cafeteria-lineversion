@@ -126,10 +126,16 @@
         </nav>
         <header class="page-intro">
             <h1>予約を確認する</h1>
-            <p class="lead">予約したときの名前と、渡された番号を入れてください。</p>
+            <p class="lead">Googleでログインすると、自分の予約がここに出ます。ログインする前の予約は、名前と番号でも確認できます。</p>
         </header>
 
         <main>
+            <section class="verification-section">
+                <div class="verification-card" id="my-reservation-card">
+                    <h2>あなたの予約</h2>
+                    <div id="my-reservations"><p>読み込んでいます。</p></div>
+                </div>
+            </section>
             <section class="verification-section">
                 <div class="verification-card">
                     <h2>確認する</h2>
@@ -240,74 +246,59 @@
         }
 
         // 予約確認処理
-        async function verifyReservation(name, number) {
-            try {
-                const candidates = getApiBaseCandidates();
-                let raw = null;
-                let lastErr = null;
-                for (const base of candidates) {
-                    try {
-                        const response = await fetch(base + 'sales-data.php?reservations=true', { cache: 'no-store' });
-                        if (!response.ok) { lastErr = new Error(`HTTP ${response.status}`); continue; }
-                        raw = await response.json();
-                        break;
-                    } catch (e) {
-                        lastErr = e;
-                    }
-                }
-                if (!raw) throw lastErr || new Error('予約データ取得に失敗しました');
-                const reservations = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.reservations) ? raw.reservations : []);
-
-                // 名前と番号が一致する予約を検索
-                const matchingReservation = reservations.find(r =>
-                    r.name === name && r.reservationNumber === parseInt(number)
-                );
-
-                return matchingReservation;
-            } catch (error) {
-                console.error('予約確認エラー:', error);
-                throw new Error('予約の確認に失敗しました');
-            }
+        function esc(text) {
+            return String(text == null ? '' : text).replace(/[&<>"']/g, function (ch) {
+                return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+            });
         }
 
-        // 予約を認証済みとしてマーク
-        async function markReservationAsVerified(name, number) {
+        async function verifyReservation(name, number) {
+            const response = await fetch('api/reservation-lookup.php', {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name: name, reservationNumber: parseInt(number, 10) })
+            });
+            const payload = await response.json().catch(function () { return {}; });
+            if (!response.ok) {
+                throw new Error(payload.error || '予約の確認に失敗しました');
+            }
+            return payload.found ? payload.reservation : null;
+        }
+
+        function reservationHtml(reservation) {
+            const number = reservation.reservationNumberText || reservation.reservationNumber;
+            return `
+          <h3>予約の内容</h3>
+          <p><strong>お名前:</strong> ${esc(reservation.name)}</p>
+          <p><strong>予約番号:</strong> ${esc(number)}</p>
+          <p><strong>メニュー:</strong> ${esc(reservation.food)}</p>
+          <p><strong>人数:</strong> ${esc(reservation.people)}</p>
+          <p><strong>予約日:</strong> ${esc(reservation.date)}</p>
+          <p><strong>予約時間:</strong> ${esc(reservation.time)}</p>
+        `;
+        }
+
+        async function loadMyReservations() {
+            const box = document.getElementById('my-reservations');
+            if (!box) return;
             try {
-                const candidates = getApiBaseCandidates();
-                let response = null;
-                let lastErr = null;
-                for (const base of candidates) {
-                    try {
-                        const r = await fetch(base + 'sales-data.php', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({
-                                action: 'verify',
-                                name: name.trim(),
-                                reservationNumber: parseInt(number)
-                            })
-                        });
-                        if (!r.ok) { lastErr = new Error(`HTTP ${r.status}`); continue; }
-                        response = r;
-                        break;
-                    } catch (e) {
-                        lastErr = e;
-                    }
+                const response = await fetch('api/my-reservations.php', { credentials: 'same-origin', cache: 'no-store' });
+                if (response.status === 401) {
+                    box.innerHTML = '<p>ログインすると、WebとLINEの予約がここにまとまります。</p><p><a class="btn btn-primary" href="api/auth/google-start.php?next=verification.html">Googleでログイン</a></p>';
+                    return;
                 }
-                if (!response) throw lastErr || new Error('認証マーク更新に失敗しました');
-
-                if (!response.ok) {
-                    const errorData = await response.json().catch(() => ({ error: 'Unknown error' }));
-                    console.error('認証マークの更新に失敗:', errorData);
-                    throw new Error('認証マークの更新に失敗しました: ' + (errorData.error || response.statusText));
+                const payload = await response.json();
+                const rows = payload.reservations || [];
+                if (!rows.length) {
+                    box.innerHTML = '<p>現在予約はありません。</p>';
+                    return;
                 }
-
-                const result = await response.json();
-                console.log('認証マーク更新成功:', result);
-                return result;
+                box.innerHTML = rows.map(function (row) {
+                    return '<article class="my-reservation">' + reservationHtml(row) + '</article>';
+                }).join('');
             } catch (error) {
-                console.error('認証マークエラー:', error);
-                throw error;
+                box.innerHTML = '<p>予約を読み込めませんでした。時間をおいて、もう一度開いてください。</p>';
             }
         }
 
@@ -323,16 +314,7 @@
                 resultDiv.className = 'result-display success';
                 resultDiv.innerHTML = '✅ 予約が見つかりました！';
 
-                infoDiv.innerHTML = `
-          <h3>📋 予約詳細</h3>
-          <p><strong>お名前:</strong> ${reservation.name}</p>
-          ${reservation.studentClass && String(reservation.studentClass).trim() ? `<p><strong>クラス:</strong> ${reservation.studentClass}</p>` : ''}
-          <p><strong>予約番号:</strong> ${reservation.reservationNumber}</p>
-          <p><strong>メニュー:</strong> ${reservation.food}</p>
-          <p><strong>人数:</strong> ${reservation.people}</p>
-          <p><strong>予約日:</strong> ${reservation.date}</p>
-          <p><strong>予約時間:</strong> ${reservation.time}</p>
-        `;
+                infoDiv.innerHTML = reservationHtml(reservation);
 
                 playSound(SUCCESS_SOUND);
             } else {
@@ -362,19 +344,10 @@
 
             try {
                 const reservation = await verifyReservation(name, number);
-                if (reservation) {
-                    // 認証成功時、予約を認証済みとしてマーク
-                    try {
-                        await markReservationAsVerified(name, number);
-                    } catch (error) {
-                        console.error('認証マークの更新に失敗しました:', error);
-                        // エラーが発生しても結果表示は続行
-                    }
-                }
                 displayResult(!!reservation, reservation);
             } catch (error) {
                 console.error('確認エラー:', error);
-                alert('予約の確認中にエラーが発生しました。しばらくしてから再度お試しください。');
+                alert(error.message || '予約の確認中にエラーが発生しました。しばらくしてから再度お試しください。');
             }
         });
 
@@ -385,7 +358,9 @@
             document.getElementById('reservation-info').classList.add('hidden');
         }
 
+        loadMyReservations();
     </script>
+    <script src="auth-nav.js"></script>
 </body>
 
 </html>

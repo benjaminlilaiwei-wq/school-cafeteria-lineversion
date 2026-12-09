@@ -1843,6 +1843,13 @@ function recommend_submit_feedback($input) {
     if (!is_array($user) || empty($user['userId'])) {
         return recommend_fail(404, 'このリンクでは送れません。LINEのトークから開いてください。');
     }
+    return recommend_store_vote($user, $input);
+}
+
+function recommend_store_vote($user, $input) {
+    if (!is_array($user) || empty($user['userId'])) {
+        return recommend_fail(404, 'このアカウントでは評価できません。');
+    }
     $date = (string) ($input['date'] ?? '');
     $food = trim((string) ($input['food'] ?? ''));
     $vote = (string) ($input['vote'] ?? '');

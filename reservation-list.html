@@ -240,7 +240,12 @@
         let raw = null;
         for (const base of candidates) {
           try {
-            const res = await fetch(base + 'sales-data.php?reservations=true', { cache: 'no-store' });
+            const res = await fetch(base + 'sales-data.php?reservations=true', { credentials: 'same-origin', cache: 'no-store' });
+            if (res.status === 403) {
+              const denied = await res.json().catch(function () { return {}; });
+              list.innerHTML = '<p>' + escapeHtml(denied.error || '管理者のGoogleアカウントでログインしてください。') + '</p><p><a href="api/auth/google-start.php?next=reservation-list.html">Googleでログイン</a></p>';
+              return;
+            }
             if (res.ok) { raw = await res.json(); break; }
           } catch (_) {}
         }
@@ -419,6 +424,7 @@
       setInterval(loadReservations, 30000);
     });
   </script>
+  <script src="auth-nav.js"></script>
 </body>
 
 </html>

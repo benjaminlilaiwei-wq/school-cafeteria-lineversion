@@ -536,7 +536,8 @@
           style="margin-bottom:20px; padding:12px 16px; background:var(--primary-subtle); border-radius:var(--radius-md); font-size:0.92rem; border:1px solid var(--border-color);">
         </div>
 
-        <form id="booking-form">
+          <form id="booking-form">
+          <p id="login-hint" class="help-note">ログイン状態を確認しています。</p>
           <p class="help-note">💡 赤い <span style="color:var(--accent-orange); font-weight:bold;">*</span> の欄を入力して、「予約を確定する」ボタンを押してください。</p>
 
           <div class="form-group">
@@ -1050,7 +1051,7 @@
         await loadReservationTimesSettings();
         const [menuRes, resRes, dailyRes] = await Promise.all([
           fetch(apiBase + 'menu.php', { cache: 'no-store' }),
-          fetch(apiBase + 'sales-data.php?reservations=true', { cache: 'no-store' }),
+          fetch(apiBase + 'reservation-summary.php?date=' + encodeURIComponent(reserveDate || ''), { cache: 'no-store' }),
           fetch(apiBase + 'daily-menu.php', { cache: 'no-store' }).catch(function () { return null; })
         ]);
         dailyRows = [];
@@ -1102,18 +1103,7 @@
 
         if (resRes.ok) {
           const raw = await resRes.json();
-          const list = Array.isArray(raw) ? raw : (raw?.reservations || []);
-          const today = reserveDate || getTodayIso();
-          const byFood = {};
-
-          list
-            .filter(r => String(r.date || '') === today)
-            .forEach(r => {
-              const f = (r.food && String(r.food).trim()) || '（未設定）';
-              if (!byFood[f]) byFood[f] = 0;
-              byFood[f] += (r.people || 1);
-            });
-
+          const byFood = raw && raw.counts ? raw.counts : {};
           const entries = Object.entries(byFood);
           if (reservationsDisplay) {
             if (entries.length === 0) {
@@ -1184,105 +1174,36 @@
         }
       }
 
+      const auth = window.OliMealAuth;
+      if (!auth || !auth.user) {
+        const err = new Error('予約を確定するには、Googleでログインしてください。');
+        err.needLogin = true;
+        throw err;
+      }
       const apiBase = await resolveApiBase();
-      const menuUrl = apiBase + 'menu.php';
-      const menuResponse = await fetch(menuUrl, { cache: 'no-store' });
-      if (!menuResponse.ok) {
-        throw new Error(`メニューデータの取得に失敗しました`);
-      }
-
-      const menus = await menuResponse.json();
-      const selectedMenu = menus.find(menu => menu.name === formData.food);
-
-      if (!selectedMenu) {
-        throw new Error('選択されたメニューが見つかりません');
-      }
-
-      if (selectedMenu.stock !== -1 && selectedMenu.stock <= 0) {
-        throw new Error('このメニューは売り切れです');
-      }
-
-      if (selectedMenu.stock !== -1) {
-        selectedMenu.stock -= 1;
-        const updateResponse = await fetch(apiBase + 'menu.php', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(menus)
-        });
-
-        if (!updateResponse.ok) {
-          throw new Error('メニューの残数更新に失敗しました');
-        }
-      }
-
-      const reservation = {
-        id: Date.now(),
-        date: reserveDate,
-        time: new Date().toTimeString().split(' ')[0].substring(0, 5),
-        name: formData.name.trim(),
-        studentClass: '',
-        people: 1,
-        food: formData.food,
-        reservationNumber: null
-      };
-
-      const reservationsUrl = apiBase + 'sales-data.php?reservations=true';
-      const res = await fetch(reservationsUrl, { cache: 'no-store' });
-      if (!res.ok) {
-        throw new Error(`予約データの取得に失敗しました`);
-      }
-
-      const raw = await res.json();
-      let existingReservations = Array.isArray(raw) ? raw : (raw?.reservations || []);
-
-      const today = reservation.date;
-      const reservationName = reservation.name.trim();
-      const duplicateReservation = existingReservations.find(r => {
-        return (r.date || '') === today && (r.name || '').trim() === reservationName;
-      });
-
-      if (duplicateReservation) {
-        throw new Error(`${today}に「${reservationName}」さんは既に予約済みです。`);
-      }
-
-      const usedNumbers = new Set(
-        existingReservations
-          .filter(r => String(r.date || '') === today)
-          .map(r => parseInt(r.reservationNumber, 10))
-          .filter(n => Number.isFinite(n) && n >= 1 && n <= 999)
-      );
-
-      let candidate = null;
-      for (let i = 0; i < 2000; i++) {
-        const n = Math.floor(Math.random() * 999) + 1;
-        if (!usedNumbers.has(n)) { candidate = n; break; }
-      }
-
-      if (candidate === null) {
-        for (let n = 1; n <= 999; n++) {
-          if (!usedNumbers.has(n)) { candidate = n; break; }
-        }
-      }
-
-      if (candidate === null) {
-        throw new Error('本日の予約番号が上限に達しました（999件）。');
-      }
-
-      reservation.reservationNumber = candidate;
-      existingReservations.push(reservation);
-
-      const saveUrl = apiBase + 'sales-data.php';
-      const saveResponse = await fetch(saveUrl, {
+      const saveResponse = await fetch(apiBase + 'create-reservation.php', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'save-all', reservations: existingReservations })
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': auth.csrf || ''
+        },
+        body: JSON.stringify({
+          name: formData.name.trim(),
+          food: formData.food,
+          date: reserveDate
+        })
       });
-
-      if (!saveResponse.ok) {
-        throw new Error('予約の保存に失敗しました');
+      const payload = await saveResponse.json().catch(function () { return {}; });
+      if (saveResponse.status === 401) {
+        const err = new Error('ログインの有効期限が切れました。もう一度ログインしてください。');
+        err.needLogin = true;
+        throw err;
       }
-
-      return reservation;
+      if (!saveResponse.ok || !payload.ok || !payload.reservation) {
+        throw new Error(payload.error || '予約の保存に失敗しました');
+      }
+      return payload.reservation;
     }
 
     async function copyReservationNumberOnly() {
@@ -1301,6 +1222,20 @@
         prompt('予約番号をコピーしてください:', toCopy);
       }
     }
+
+    document.addEventListener('olimeal-auth', function (event) {
+      const data = event.detail || {};
+      const hint = document.getElementById('login-hint');
+      const nameInput = document.getElementById('student-name');
+      if (data.user && nameInput && !nameInput.value && data.user.name) {
+        nameInput.value = data.user.name;
+      }
+      if (hint) {
+        hint.textContent = data.user
+          ? 'ログイン中です。予約票に書く名前は、ここから変えられます。'
+          : '予約を確定するときは、Googleでログインしてください。メニューは先に選べます。';
+      }
+    });
 
     document.addEventListener('DOMContentLoaded', function () {
       loadMenuAndStatus();
@@ -1354,14 +1289,17 @@
               <p><strong>ご希望メニュー:</strong> ${escapeHtml(reservation.food)}</p>
               <div class="result-actions">
                 <button class="btn btn-primary" onclick="copyReservationNumberOnly()">番号をコピー</button>
-                <a href="verification.html" class="btn btn-secondary">予約を確認する</a>
+                <a href="mypage.html" class="btn btn-secondary">マイページで見る</a>
               </div>
             `);
 
             document.getElementById('booking-form').reset();
             loadMenuAndStatus();
           } catch (error) {
-            showResult(false, `<h3>❌ 予約エラー</h3><p>${escapeHtml(error.message)}</p>`);
+            const login = error && error.needLogin
+              ? '<p><a class="btn btn-primary" href="api/auth/google-start.php?next=book.html">Googleでログイン</a></p>'
+              : '';
+            showResult(false, `<h3>❌ 予約エラー</h3><p>${escapeHtml(error.message)}</p>${login}`);
           } finally {
             submitButton.disabled = false;
             submitButton.textContent = originalText;
@@ -1370,6 +1308,7 @@
       }
     });
   </script>
+  <script src="auth-nav.js"></script>
 </body>
 
 </html>

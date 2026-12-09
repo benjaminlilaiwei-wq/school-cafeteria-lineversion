@@ -15,3 +15,6 @@ data/line-settings.json
 data/line-push.json
 data/rich-menu.json
 data/rich-menu-debug.json
+data/google-jwks.json
+data/auth.lock
+.env

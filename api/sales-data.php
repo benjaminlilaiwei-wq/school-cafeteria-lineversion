@@ -318,12 +318,30 @@ function verifyReservationByNameAndNumber($name, $reservationNumber) {
     return false;
 }
 
+function sales_public_snapshot($data) {
+    if (!is_array($data)) {
+        return [];
+    }
+    $out = [];
+    foreach ($data as $date => $day) {
+        if (!is_array($day)) {
+            continue;
+        }
+        $copy = $day;
+        unset($copy['reservationList']);
+        $out[$date] = $copy;
+    }
+    return $out;
+}
+
 // APIとして呼び出された場合のみ処理を実行
 if (!defined('SALES_DATA_INTERNAL')) {
+    require_once __DIR__ . '/auth-lib.php';
     switch ($_SERVER['REQUEST_METHOD']) {
     case 'GET':
         $GLOBALS['sales_read_error'] = false;
         if (isset($_GET['reservations']) && $_GET['reservations'] === 'true') {
+            auth_require_admin();
             $rows = getAllReservations();
             if (!empty($GLOBALS['sales_read_error'])) {
                 http_response_code(500);
@@ -338,7 +356,8 @@ if (!defined('SALES_DATA_INTERNAL')) {
                 echo json_encode(['error' => 'Supabaseから予約を読めませんでした。' . cafeteria_last_error()], JSON_UNESCAPED_UNICODE);
                 break;
             }
-            echo json_encode($loaded['state'] === 'ok' ? $loaded['data'] : [], JSON_UNESCAPED_UNICODE);
+            $data = $loaded['state'] === 'ok' ? $loaded['data'] : [];
+            echo json_encode(sales_public_snapshot($data), JSON_UNESCAPED_UNICODE);
         }
         break;
         
@@ -353,6 +372,7 @@ if (!defined('SALES_DATA_INTERNAL')) {
         }
         
         $action = $data['action'];
+        auth_require_admin();
         
         if ($action === 'add') {
             // 予約を追加（集計のみ）
@@ -459,5 +479,4 @@ if (!defined('SALES_DATA_INTERNAL')) {
         echo json_encode(['error' => 'Method not allowed'], JSON_UNESCAPED_UNICODE);
     }
 }
-?>
 

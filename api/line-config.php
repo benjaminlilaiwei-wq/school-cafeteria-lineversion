@@ -1,5 +1,7 @@
 <?php
 require_once __DIR__ . '/line-lib.php';
+require_once __DIR__ . '/auth-lib.php';
+auth_require_admin();
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-cache, max-age=0');
 
