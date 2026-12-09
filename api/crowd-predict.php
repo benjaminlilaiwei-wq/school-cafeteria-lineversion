@@ -413,7 +413,7 @@ function crowd_settings_file() {
     return crowd_data_dir() . '/crowd-settings.json';
 }
 
-function crowd_settings() {
+function crowd_settings_raw() {
     $file = crowd_settings_file();
     $saved = [];
     if (cafeteria_configured()) {
@@ -423,23 +423,47 @@ function crowd_settings() {
         $json = json_decode((string) file_get_contents($file), true);
         $saved = is_array($json) ? $json : [];
     }
+    return $saved;
+}
+
+function crowd_settings() {
+    $saved = crowd_settings_raw();
+    $preference = (string) ($saved['modelPreference'] ?? 'auto');
+    if ($preference !== 'regression' && $preference !== 'auto') {
+        $preference = 'auto';
+    }
     return [
         'useActuals' => !empty($saved['useActuals']),
         'updatedAt' => (string) ($saved['updatedAt'] ?? ''),
+        'modelPreference' => $preference,
     ];
 }
 
-function crowd_save_settings($useActuals) {
-    $data = [
-        'useActuals' => (bool) $useActuals,
-        'updatedAt' => crowd_now_iso(),
-    ];
+function crowd_write_settings($data) {
     $file = crowd_settings_file();
     if (cafeteria_configured()) {
         return cafeteria_write($file, $data);
     }
     $json = json_encode($data, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT);
     return is_string($json) && @file_put_contents($file, $json, LOCK_EX) !== false;
+}
+
+function crowd_save_settings($useActuals) {
+    $data = crowd_settings_raw();
+    $data['useActuals'] = (bool) $useActuals;
+    $data['updatedAt'] = crowd_now_iso();
+    return crowd_write_settings($data);
+}
+
+function crowd_save_model_preference($preference) {
+    $preference = $preference === 'regression' ? 'regression' : 'auto';
+    $data = crowd_settings_raw();
+    $data['modelPreference'] = $preference;
+    $data['modelPreferenceAt'] = crowd_now_iso();
+    if (!array_key_exists('useActuals', $data)) {
+        $data['useActuals'] = false;
+    }
+    return crowd_write_settings($data);
 }
 
 function crowd_is_trainable($row) {
@@ -1173,15 +1197,16 @@ function crowd_day_context($targetDate, $prediction) {
     return $context;
 }
 
-function crowd_build_prediction($targetDate) {
+function crowd_base_from_records($targetDate, $records, $holidayMap, $foodMap = null) {
     $targetDate = crowd_normalize_date($targetDate);
-    $holidayMap = crowd_holiday_map();
-    $records = array_values(array_filter(crowd_load_records(), 'crowd_is_trainable'));
     $dow = crowd_dow($targetDate);
     $closedReason = crowd_closed_reason($targetDate, $holidayMap);
     $business = [];
     $excluded = 0;
     foreach ($records as $row) {
+        if (!is_array($row) || !crowd_is_trainable($row)) {
+            continue;
+        }
         if ($row['date'] >= $targetDate) {
             continue;
         }
@@ -1224,7 +1249,6 @@ function crowd_build_prediction($targetDate) {
         $recentBizValues[] = (int) $row['attendance'];
     }
     $recentBizMean = count($recentBizValues) >= 3 ? crowd_mean($recentBizValues) : null;
-
     $menuBase = count($sameAll) > 0 ? $sameAll : $business;
     $menuStats = crowd_menu_daily_averages($menuBase);
     $menuSum = (float) $menuStats['sum'];
@@ -1235,7 +1259,9 @@ function crowd_build_prediction($targetDate) {
             $useMenu = false;
         }
     }
-    $foodMap = crowd_food_map();
+    if ($foodMap === null) {
+        $foodMap = crowd_food_map();
+    }
     $targetFood = (string) ($foodMap[$targetDate] ?? '');
     $foodValues = [];
     if ($targetFood !== '') {
@@ -1247,7 +1273,6 @@ function crowd_build_prediction($targetDate) {
         }
     }
     $foodMean = count($foodValues) >= 2 ? crowd_mean($foodValues) : null;
-
     $factors = [];
     if ($weekdayMean !== null) {
         $factors[] = ['label' => $dow . '曜の平均', 'value' => $weekdayMean, 'weight' => 22, 'note' => count($weekdayValues) . '日'];
@@ -1273,7 +1298,6 @@ function crowd_build_prediction($targetDate) {
     $blended = crowd_blend_factors($factors);
     $sample = count($weekdayValues);
     $mean = $weekdayMean;
-
     $prediction = null;
     $method = 'none';
     $confidence = 'low';
@@ -1308,7 +1332,78 @@ function crowd_build_prediction($targetDate) {
         $prediction = (int) round($mean);
         $method = 'business_day_average';
     }
+    return [
+        'prediction' => $prediction,
+        'method' => $method,
+        'confidence' => $confidence,
+        'closedReason' => $closedReason,
+        'dow' => $dow,
+        'business' => $business,
+        'excluded' => $excluded,
+        'menuBase' => $menuBase,
+        'menuStats' => $menuStats,
+        'menuSum' => $menuSum,
+        'useMenu' => $useMenu,
+        'targetFood' => $targetFood,
+        'foodMean' => $foodMean,
+        'blended' => $blended,
+        'factors' => $factors,
+        'sample' => $sample,
+        'mean' => $mean,
+        'regression' => $regression,
+        'weekdayValues' => $weekdayValues,
+        'sameAllCount' => count($sameAll),
+    ];
+}
 
+function crowd_build_prediction($targetDate) {
+    $targetDate = crowd_normalize_date($targetDate);
+    $holidayMap = crowd_holiday_map();
+    $records = array_values(array_filter(crowd_load_records(), 'crowd_is_trainable'));
+    $base = crowd_base_from_records($targetDate, $records, $holidayMap);
+    $dow = $base['dow'];
+    $closedReason = $base['closedReason'];
+    $prediction = $base['prediction'];
+    $method = $base['method'];
+    $confidence = $base['confidence'];
+    $business = $base['business'];
+    $excluded = $base['excluded'];
+    $menuBase = $base['menuBase'];
+    $menuStats = $base['menuStats'];
+    $menuSum = $base['menuSum'];
+    $useMenu = $base['useMenu'];
+    $targetFood = $base['targetFood'];
+    $foodMean = $base['foodMean'];
+    $blended = $base['blended'];
+    $factors = $base['factors'];
+    $sample = $base['sample'];
+    $mean = $base['mean'];
+    $regression = $base['regression'];
+    $sameAll = $base['sameAllCount'] > 0 ? [0] : [];
+    $modelInfo = null;
+    if ($closedReason === null && $prediction !== null && function_exists('crowd_active_model')) {
+        $active = crowd_active_model($targetDate, $records, $holidayMap);
+        if (is_array($active) && isset($active['value'])) {
+            $prediction = (int) round($active['value']);
+            if ($prediction < 0) {
+                $prediction = 0;
+            }
+            $capSource = $base['weekdayValues'];
+            if (count($capSource) > 0) {
+                $cap = (int) round(max($capSource) * 1.2);
+                if ($cap > 0 && $prediction > $cap) {
+                    $prediction = $cap;
+                }
+            }
+            $method = (string) $active['method'];
+            $modelInfo = $active;
+            if ($sample >= 8) {
+                $confidence = 'high';
+            } elseif ($sample >= 4) {
+                $confidence = 'medium';
+            }
+        }
+    }
     $context = [
         'prediction' => $prediction,
         'public' => '',
@@ -1363,6 +1458,9 @@ function crowd_build_prediction($targetDate) {
         $lines[] = '予約と来店の人数は保存しています。機能を加える前から入っていた実績は計算に使います。反映がOFFのあいだに新しく記録した日は計算に入れていません。';
     } else {
         $lines[] = '予測来客数: ' . $prediction . '人';
+        if (is_array($modelInfo) && (string) ($modelInfo['sentence'] ?? '') !== '') {
+            $lines[] = (string) $modelInfo['sentence'];
+        }
         if (($context['sentence'] ?? '') !== '') {
             $lines[] = $context['sentence'];
         }
@@ -1370,7 +1468,9 @@ function crowd_build_prediction($targetDate) {
         $lines[] = '休業日の0人は ' . $excluded . ' 日分を除いています。';
         if ($blended !== null) {
             $lines[] = '';
-            $lines[] = '人数に使った材料（重みは、使えた材料だけで100%になるよう割り直しています）';
+            $lines[] = is_array($modelInfo)
+                ? '参考: 今の回帰を含む計算の内訳（表示中の人数は、比較で採用した方法のものです）'
+                : '人数に使った材料（重みは、使えた材料だけで100%になるよう割り直しています）';
             foreach ($blended['factors'] as $factor) {
                 $note = $factor['note'] !== '' ? '。' . $factor['note'] : '';
                 $lines[] = '- ' . $factor['label'] . ': ' . (int) round($factor['value']) . '人（' . (int) $factor['percent'] . '%）' . $note;
@@ -1441,6 +1541,13 @@ function crowd_build_prediction($targetDate) {
         'weatherNote' => ($prediction === null && $closedReason === null)
             ? '予測データを蓄積中です。'
             : (string) ($context['public'] ?? ''),
+        'model' => is_array($modelInfo) ? [
+            'id' => (string) ($modelInfo['method'] ?? ''),
+            'label' => (string) ($modelInfo['label'] ?? ''),
+            'band' => $modelInfo['band'] ?? null,
+            'trainedAt' => (string) ($modelInfo['trainedAt'] ?? ''),
+            'trainDays' => (int) ($modelInfo['trainDays'] ?? 0),
+        ] : null,
     ];
     $byDate = crowd_remember_prediction($payload, $records);
     $payload['history'] = crowd_history_rows($byDate);
@@ -1496,6 +1603,11 @@ function crowd_prediction_payload($targetDate) {
         'stats' => $payload['stats'],
         'congestion' => $payload['congestion'],
         'weatherNote' => (string) ($payload['weatherNote'] ?? ''),
-        'details' => '曜日の平均と中央値、同じ曜日の回帰、直近の営業日、メニューごとの平均、同じ定食の日に、昼の天気と予約人数、校外の行事、直近の予測のずれを足して計算しました。',
+        'model' => $payload['model'] ?? null,
+        'details' => is_array($payload['model'] ?? null)
+            ? (string) ($payload['model']['label'] ?? '') . 'を土台に、昼の天気と予約人数、校外の行事、直近の予測のずれを足して計算しました。'
+            : '曜日の平均と中央値、同じ曜日の回帰、直近の営業日、メニューごとの平均、同じ定食の日に、昼の天気と予約人数、校外の行事、直近の予測のずれを足して計算しました。',
     ];
 }
+
+require_once __DIR__ . '/crowd-learn.php';

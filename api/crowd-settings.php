@@ -27,8 +27,10 @@ function crowd_usage_summary() {
         }
     }
     $settings = crowd_settings();
+    $readError = ($eligible + $excluded) === 0 ? cafeteria_last_error() : '';
     return [
-        'ok' => true,
+        'ok' => $readError === '',
+        'error' => $readError,
         'useActuals' => !empty($settings['useActuals']),
         'updatedAt' => (string) ($settings['updatedAt'] ?? ''),
         'attendanceEligible' => $eligible,
